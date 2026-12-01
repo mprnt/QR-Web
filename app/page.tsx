@@ -24,6 +24,7 @@ function LandingPageContent() {
   const [error, setError] = useState<string | null>(null);
   // A bad kiosk code will not work on retry, so only other failures offer one.
   const [kioskUnknown, setKioskUnknown] = useState(false);
+  const [printerOffline, setPrinterOffline] = useState(false);
   // Bumped by "Try Again" to re-run the session request without reloading the page.
   const [attempt, setAttempt] = useState(0);
   const [isNavigating, setIsNavigating] = useState(false);
@@ -57,6 +58,7 @@ function LandingPageContent() {
         sessionRequestInFlight.current = false;
         const unknown = err instanceof APIError && err.statusCode === 404;
         setKioskUnknown(unknown);
+        setPrinterOffline(err instanceof APIError && err.code === 'PRINTER_OFFLINE');
         setError(
           unknown
             ? 'This kiosk code is not recognised. Please scan the QR code on the kiosk again.'
@@ -84,7 +86,7 @@ function LandingPageContent() {
         <div className="max-w-md w-full text-center">
           {/* Brand */}
           <div className="mb-10 animate-on-scroll">
-            <MprntLogo variant="full" className="mx-auto mb-6 h-28 w-auto text-primary" />
+            <MprntLogo variant="full" className="mx-auto mb-6 h-24 w-auto text-primary" />
             <p className="text-text-muted mt-2 text-lg">Self-service printing, simplified.</p>
           </div>
 
@@ -121,12 +123,15 @@ function LandingPageContent() {
     return (
       <div className="min-h-screen bg-surface flex flex-col items-center justify-center p-6">
         <div className="max-w-md w-full text-center">
+          <MprntLogo variant="full" className="mx-auto mb-8 h-14 w-auto text-primary" />
           <div className="inline-flex items-center justify-center w-20 h-20 bg-error/10 rounded-full mb-6 animate-on-scroll-pop">
             <svg className="w-10 h-10 text-error" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
             </svg>
           </div>
-          <h1 className="text-2xl font-black text-text mb-3">Connection Failed</h1>
+          <h1 className="text-2xl font-black text-text mb-3">
+            {kioskUnknown ? 'Kiosk not found' : printerOffline ? 'Printer offline' : 'Connection failed'}
+          </h1>
           <p className="text-text-muted mb-6">{error}</p>
           {!kioskUnknown && (
             <button
@@ -137,7 +142,7 @@ function LandingPageContent() {
               }}
               className="w-full py-4 bg-primary hover:bg-primary/90 text-white rounded-xl font-semibold transition-all"
             >
-              Try Again
+              {printerOffline ? 'Check again' : 'Try again'}
             </button>
           )}
         </div>
@@ -149,12 +154,12 @@ function LandingPageContent() {
   return (
     <div className="min-h-screen bg-surface flex flex-col">
       {/* Hero Section */}
-      <div className="flex-1 flex flex-col items-center justify-center p-6 pb-0">
+      <div className="flex-1 flex flex-col items-center justify-center px-6 pt-[max(2rem,env(safe-area-inset-top))] pb-0">
         <div className="max-w-md w-full text-center">
           {/* Brand Logo */}
           <div className="mb-8 animate-on-scroll">
             <div className="relative mx-auto mb-5 inline-block">
-              <MprntLogo variant="full" className="h-32 w-auto text-primary" />
+              <MprntLogo variant="full" className="h-24 w-auto text-primary" />
               {/* Status dot */}
               {sessionReady && (
                 <span className="absolute -top-1 -right-1 w-4 h-4 bg-success rounded-full border-2 border-surface" />

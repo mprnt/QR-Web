@@ -165,7 +165,7 @@ export default function ReviewPage() {
       </div>
 
       {/* Review Area */}
-      <div className="flex-1 p-4 overflow-y-auto pb-48">
+      <div className="flex-1 p-4 overflow-y-auto pb-36">
         <div className="max-w-2xl mx-auto space-y-6">
           {/* Document Summary */}
           <div className="bg-surface-secondary rounded-xl p-6 animate-on-scroll">
@@ -274,16 +274,14 @@ export default function ReviewPage() {
       </div>
 
       {/* Bottom Action Bar */}
-      <div className="fixed bottom-0 left-0 right-0 bg-surface border-t border-border p-4 shadow-lg">
+      <div className="fixed bottom-0 left-0 right-0 bg-surface border-t border-border px-4 pt-3 pb-[max(1rem,env(safe-area-inset-bottom))] shadow-lg">
         <div className="max-w-2xl mx-auto">
-          <div className="bg-warning/10 border border-warning/20 rounded-lg p-3 mb-4 flex items-start gap-2">
-            <svg className="w-5 h-5 text-warning flex-shrink-0 mt-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <p className="mb-2.5 flex items-center justify-center gap-1.5 text-xs text-text-muted">
+            <svg className="h-4 w-4 flex-shrink-0 text-warning" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
             </svg>
-            <p className="text-sm text-warning">
-              Please review your order carefully. Once payment is confirmed, changes cannot be made.
-            </p>
-          </div>
+            Check your order. Changes can&apos;t be made after payment.
+          </p>
           <button
             onClick={handleProceedToPayment}
             disabled={isSyncing || !jobPricing}
