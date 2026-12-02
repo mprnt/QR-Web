@@ -7,6 +7,7 @@ import { createSession } from '@/lib/api/client';
 import { APIError } from '@/lib/api/http';
 import Link from 'next/link';
 import { MprntLogo } from '@/components/MprntLogo';
+import { useOnline } from '@/components/OfflineBanner';
 
 function LandingPageContent() {
   const router = useRouter();
@@ -32,6 +33,8 @@ function LandingPageContent() {
   // Create session in background when kioskId present
   // Wait for saved state first, so a reload reuses the session instead of
   // opening a second one. A session for a different kiosk is not reused.
+  const online = useOnline();
+  const [transient, setTransient] = useState(false);
   const sameKioskSession = !!printJob.backendSessionId && printJob.kioskId === kioskIdParam;
 
   useEffect(() => {
@@ -46,7 +49,20 @@ function LandingPageContent() {
 
     async function initSession(kioskId: string) {
       try {
-        const response = await createSession(kioskId);
+        // Weak signal or a server hiccup: try again quietly before showing anything.
+        // A bad kiosk code or an offline printer will not fix itself, so those fail at once.
+        const retryDelays = [1000, 2500];
+        let response;
+        for (let i = 0; ; i++) {
+          try {
+            response = await createSession(kioskId);
+            break;
+          } catch (e) {
+            const permanent = e instanceof APIError && (e.statusCode < 500 || e.code === 'PRINTER_OFFLINE');
+            if (permanent || i >= retryDelays.length) throw e;
+            await new Promise((r) => setTimeout(r, retryDelays[i]));
+          }
+        }
         resetJob();
         setKiosk(kioskId);
         setBackendSession(response.data.sessionId, response.data.expiresAt, response.data.sessionToken);
@@ -58,6 +74,7 @@ function LandingPageContent() {
         sessionRequestInFlight.current = false;
         const unknown = err instanceof APIError && err.statusCode === 404;
         setKioskUnknown(unknown);
+        setTransient(!(err instanceof APIError && (err.statusCode < 500 || err.code === 'PRINTER_OFFLINE')));
         setPrinterOffline(err instanceof APIError && err.code === 'PRINTER_OFFLINE');
         setError(
           unknown
@@ -74,6 +91,18 @@ function LandingPageContent() {
     initSession(kioskIdParam);
   }, [kioskIdParam, hydrated, sameKioskSession, attempt, setKiosk, setBackendSession, resetJob]);
 
+  // The connection came back while the error screen was up: try again for them.
+  const wasOnline = useRef(true);
+  useEffect(() => {
+    const cameBack = online && !wasOnline.current;
+    wasOnline.current = online;
+    if (cameBack && error && transient) {
+      setError(null);
+      sessionRequestInFlight.current = false;
+      setAttempt((n) => n + 1);
+    }
+  }, [online, error, transient]);
+
   const handleStartPrinting = () => {
     setIsNavigating(true);
     router.push('/upload');
@@ -85,13 +114,13 @@ function LandingPageContent() {
       <div className="min-h-screen bg-surface flex flex-col items-center justify-center p-6">
         <div className="max-w-md w-full text-center">
           {/* Brand */}
-          <div className="mb-10 animate-on-scroll">
+          <div className="mb-8 animate-on-scroll">
             <MprntLogo variant="full" className="mx-auto mb-6 h-24 w-auto text-primary" />
             <p className="text-text-muted mt-2 text-lg">Self-service printing, simplified.</p>
           </div>
 
           {/* Scan instruction */}
-          <div className="bg-surface-secondary rounded-2xl p-8 animate-on-scroll-scale" style={{ animationDelay: '0.1s' }}>
+          <div className="bg-surface-secondary rounded-2xl p-6 animate-on-scroll-scale" style={{ animationDelay: '0.1s' }}>
             <div className="w-16 h-16 mx-auto bg-primary/10 rounded-full flex items-center justify-center mb-4">
               <svg className="w-8 h-8 text-primary" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v1m6 11h2m-6 0h-2v4m0-11v3m0 0h.01M12 12h4.01M16 20h4M4 12h4m12 0h.01M5 8h2a1 1 0 001-1V5a1 1 0 00-1-1H5a1 1 0 00-1 1v2a1 1 0 001 1zm12 0h2a1 1 0 001-1V5a1 1 0 00-1-1h-2a1 1 0 00-1 1v2a1 1 0 001 1zM5 20h2a1 1 0 001-1v-2a1 1 0 00-1-1H5a1 1 0 00-1 1v2a1 1 0 001 1z" />
@@ -124,13 +153,13 @@ function LandingPageContent() {
       <div className="min-h-screen bg-surface flex flex-col items-center justify-center p-6">
         <div className="max-w-md w-full text-center">
           <MprntLogo variant="full" className="mx-auto mb-8 h-14 w-auto text-primary" />
-          <div className="inline-flex items-center justify-center w-20 h-20 bg-error/10 rounded-full mb-6 animate-on-scroll-pop">
-            <svg className="w-10 h-10 text-error" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <div className="inline-flex items-center justify-center w-16 h-16 bg-error/10 rounded-full mb-5 animate-on-scroll-pop">
+            <svg className="w-8 h-8 text-error" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
             </svg>
           </div>
           <h1 className="text-2xl font-black text-text mb-3">
-            {kioskUnknown ? 'Kiosk not found' : printerOffline ? 'Printer offline' : 'Connection failed'}
+            {kioskUnknown ? 'Kiosk not found' : printerOffline ? 'Printer offline' : online ? 'Connection failed' : "You're offline"}
           </h1>
           <p className="text-text-muted mb-6">{error}</p>
           {!kioskUnknown && (
@@ -176,19 +205,20 @@ function LandingPageContent() {
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M17 17h2a2 2 0 002-2v-4a2 2 0 00-2-2H5a2 2 0 00-2 2v4a2 2 0 002 2h2m2 4h6a2 2 0 002-2v-4a2 2 0 00-2-2H9a2 2 0 00-2 2v4a2 2 0 002 2zm8-12V5a2 2 0 00-2-2H9a2 2 0 00-2 2v4h10z" />
                 </svg>
               </div>
-              <div className="flex-1 text-left">
-                <h3 className="text-lg font-bold text-text">Kiosk {kioskIdParam}</h3>
-                <p className="text-sm text-text-muted">
+              <div className="min-w-0 flex-1 text-left">
+                {/* Long codes wrap (max two lines) instead of stretching the card. */}
+                <h3 className="line-clamp-2 break-all text-lg font-bold leading-snug text-text" title={kioskIdParam}>Kiosk {kioskIdParam}</h3>
+                <p className="line-clamp-2 text-sm text-text-muted">
                   {kioskInfo?.location || 'Self-service printer'}
                 </p>
-              </div>
-              <div className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold ${
+                <div className={`mt-2 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold ${
                 sessionReady
                   ? 'bg-success/10 text-success'
                   : 'bg-warning/10 text-warning'
               }`}>
                 <span className={`w-2 h-2 rounded-full ${sessionReady ? 'bg-success' : 'bg-warning animate-pulse'}`} />
                 {sessionReady ? 'Ready' : 'Connecting'}
+                </div>
               </div>
             </div>
           </div>

@@ -1,5 +1,6 @@
 'use client';
 
+import { formatBytes, formatINR, pluralize, shortFileName } from '@/lib/format';
 import { useRouter } from 'next/navigation';
 import { usePrintJob } from '@/context/PrintJobContext';
 import { ProgressBar } from '@/components/ProgressBar';
@@ -13,6 +14,7 @@ import {
   updatePrintJobSettings,
   uploadDocument,
 } from '@/lib/api/client';
+import { ErrorCard } from '@/components/ErrorCard';
 import { needsJobSync, type JobPricing } from '@/lib/jobState';
 
 function toJobPricing(pricing: { pricePerPage: number; totalPages: number; totalAmount: number }): JobPricing {
@@ -178,12 +180,12 @@ export default function ReviewPage() {
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M7 21h10a2 2 0 002-2V9.414a1 1 0 00-.293-.707l-5.414-5.414A1 1 0 0012.586 3H7a2 2 0 00-2 2v14a2 2 0 002 2z" />
                 </svg>
               </div>
-              <div className="flex-1">
-                <h3 className="font-semibold text-text mb-1">{printJob.document.name}</h3>
+              <div className="flex-1 min-w-0">
+                <h3 className="font-semibold text-text mb-1 break-all" title={printJob.document.name}>{shortFileName(printJob.document.name)}</h3>
                 <div className="flex items-center gap-3 text-sm text-text-muted">
-                  <span>{printJob.document.pages} pages</span>
+                  <span>{pluralize(printJob.document.pages, 'page')}</span>
                   <span>•</span>
-                  <span>{(printJob.document.size / 1024 / 1024).toFixed(2)} MB</span>
+                  <span>{formatBytes(printJob.document.size)}</span>
                 </div>
               </div>
             </div>
@@ -216,17 +218,23 @@ export default function ReviewPage() {
             <div className="space-y-3">
               <div className="flex items-center justify-between py-2">
                 <span className="text-text-muted">Base Price per Page</span>
-                <span className="font-semibold text-text">{jobPricing ? `₹${jobPricing.pricePerPage}` : printJob.rates ? `₹${printJob.pricing.basePrice}` : '…'}</span>
+                <span className="font-semibold text-text">{jobPricing ? formatINR(jobPricing.pricePerPage) : printJob.rates ? formatINR(printJob.pricing.basePrice) : '…'}</span>
               </div>
               <div className="flex items-center justify-between py-2">
                 <span className="text-text-muted">Total Pages</span>
                 <span className="font-semibold text-text">{jobPricing ? jobPricing.totalPages : printJob.pricing.totalPages}</span>
               </div>
+              {jobPricing && jobPricing.totalAmount > jobPricing.pricePerPage * jobPricing.totalPages + 0.001 && (
+                <div className="flex items-center justify-between py-2">
+                  <span className="text-text-muted">Minimum charge applied</span>
+                  <span className="font-semibold text-text">{formatINR(jobPricing.totalAmount)}</span>
+                </div>
+              )}
               <div className="flex items-center justify-between py-3 border-t-2 border-border">
                 {jobPricing ? (
                   <>
                     <span className="text-lg font-bold text-text">Total Cost</span>
-                    <span className="text-2xl font-bold text-primary">₹{jobPricing.totalAmount}</span>
+                    <span className="text-2xl font-bold text-primary">{formatINR(jobPricing.totalAmount)}</span>
                   </>
                 ) : (
                   <>
@@ -236,20 +244,20 @@ export default function ReviewPage() {
                         {isSyncing ? 'Confirming final price…' : 'Final price not confirmed yet'}
                       </span>
                     </span>
-                    <span className="text-2xl font-bold text-text-muted">{printJob.rates ? `₹${printJob.pricing.total}` : '…'}</span>
+                    <span className="text-2xl font-bold text-text-muted">{printJob.rates ? formatINR(printJob.pricing.total) : '…'}</span>
                   </>
                 )}
               </div>
               {syncError && (
-                <div role="alert" className="bg-error/5 border border-error/20 rounded-lg p-3 text-sm text-text">
-                  <p>{syncError}</p>
-                  <button
-                    onClick={() => (needsReupload ? router.push('/upload') : setSyncError(null))}
-                    className="mt-2 text-primary font-medium hover:underline"
-                  >
-                    {needsReupload ? 'Upload again' : 'Try again'}
-                  </button>
-                </div>
+                <ErrorCard
+                  title={needsReupload ? 'Please upload your file again' : "We couldn't confirm the price"}
+                  message={syncError}
+                  reassurance="You haven't been charged."
+                  action={{
+                    label: needsReupload ? 'Upload again' : 'Try again',
+                    onClick: () => (needsReupload ? router.push('/upload') : setSyncError(null)),
+                  }}
+                />
               )}
             </div>
           </div>
@@ -297,7 +305,7 @@ export default function ReviewPage() {
               </>
             ) : (
               <>
-                {jobPricing ? `Proceed to Payment (₹${jobPricing.totalAmount})` : 'Proceed to Payment'}
+                {jobPricing ? `Proceed to Payment (${formatINR(jobPricing.totalAmount)})` : 'Proceed to Payment'}
                 <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 7l5 5m0 0l-5 5m5-5H6" />
                 </svg>

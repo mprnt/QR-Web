@@ -5,12 +5,14 @@ import { homeHref, usePrintJob } from '@/context/PrintJobContext';
 import { useEffect, useState } from 'react';
 import { getJobStatus } from '@/lib/api/client';
 import { jobStatusWS } from '@/lib/websocket';
+import { SupportBlock } from '@/components/SupportBlock';
+import { shortFileName } from '@/lib/format';
 import { StatusCard, type Motion, type Tone } from '@/components/StatusCard';
 import {
   isTerminalStatus,
   nextPollDelay,
   POLL_ERRORS_BEFORE_NOTICE,
-  POLL_MAX_MS,
+  POLL_SLOW_MS,
   POLL_SLOW_AFTER_MS,
   progressFor,
 } from '@/lib/polling';
@@ -99,7 +101,7 @@ export default function ProcessingPage() {
       if (slow) setDelayed(true);
       pollTimer = setTimeout(
         pollJobStatus,
-        slow ? POLL_MAX_MS : nextPollDelay(failures)
+        slow ? Math.max(POLL_SLOW_MS, nextPollDelay(failures)) : nextPollDelay(failures)
       );
     };
 
@@ -181,8 +183,12 @@ export default function ProcessingPage() {
               ? 'Printing your document'
               : 'Checking your print…';
 
+  // A long raw printer message is for the shop staff, not the customer: show a
+  // plain sentence and keep the original text in the support block below.
+  const rawError = error ?? '';
+  const friendlyError = rawError.length > 80 ? 'The printer ran into a problem.' : rawError;
   const subtitle = failed
-    ? error
+    ? friendlyError
     : completed
       ? 'Collect them from the tray at the kiosk.'
       : delayed
@@ -196,7 +202,7 @@ export default function ProcessingPage() {
               : 'One moment please.';
 
   const note = failed
-    ? { tone: 'error' as const, text: 'An error occurred during printing. Please show this screen to the shop staff.' }
+    ? { tone: 'error' as const, text: "Your payment is recorded. Please show this screen to the shop staff so they can help." }
     : delayed
       ? { tone: 'warning' as const, text: 'Nothing is wrong with your job. Shop staff can see it if you need help.' }
       : completed
@@ -238,9 +244,19 @@ export default function ProcessingPage() {
           </div>
         )}
 
+        {failed && (
+          <SupportBlock
+            references={[
+              { label: 'Job', value: printJob.printJobId },
+              { label: 'Payment', value: printJob.payment.transactionId },
+              { label: 'Printer says', value: rawError.length > 80 ? rawError : undefined },
+            ]}
+          />
+        )}
+
         <div className="mt-4 rounded-xl bg-surface-secondary p-4">
-          <DetailRow label="Document" value={printJob.document.name} />
-          <DetailRow label="Pages" value={String(printJob.jobPricing?.totalPages ?? printJob.pricing.totalPages)} />
+          <DetailRow label="Document" value={shortFileName(printJob.document.name, 22)} />
+          <DetailRow label="Pages (all copies)" value={String(printJob.jobPricing?.totalPages ?? printJob.pricing.totalPages)} />
           <DetailRow label="Kiosk" value={printJob.kioskId} />
           <DetailRow label="Transaction ID" value={printJob.payment.transactionId ?? '—'} />
         </div>
@@ -251,9 +267,9 @@ export default function ProcessingPage() {
 
 function DetailRow({ label, value }: { label: string; value: string }) {
   return (
-    <div className="flex items-center justify-between gap-4 border-b border-border py-2.5 text-sm last:border-b-0">
+    <div className="flex items-start justify-between gap-4 border-b border-border py-2.5 text-sm last:border-b-0">
       <span className="text-text-muted">{label}</span>
-      <span className="max-w-[60%] truncate text-right font-semibold text-text">{value}</span>
+      <span className="min-w-0 max-w-[65%] break-all text-right font-semibold text-text">{value}</span>
     </div>
   );
 }

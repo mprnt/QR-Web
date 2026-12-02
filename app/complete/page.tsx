@@ -1,5 +1,6 @@
 'use client';
 
+import { formatINR, shortFileName } from '@/lib/format';
 import { useRouter } from 'next/navigation';
 import { homeHref, usePrintJob } from '@/context/PrintJobContext';
 import { chargedAmount } from '@/lib/jobState';
@@ -25,10 +26,10 @@ export default function CompletePage() {
 
   const pages = printJob.jobPricing?.totalPages ?? printJob.pricing.totalPages;
   const rows: Array<[string, string]> = [
-    ['Document', printJob.document.name],
-    ['Pages printed', String(pages)],
+    ['Document', shortFileName(printJob.document.name, 22)],
+    ['Pages printed (all copies)', String(pages)],
     ['Copies', String(printJob.settings.copies)],
-    ['Amount paid', `₹${chargedAmount(printJob) ?? printJob.pricing.total}`],
+    ['Amount paid', formatINR(chargedAmount(printJob) ?? printJob.pricing.total)],
     ['Transaction ID', printJob.payment.transactionId ?? '—'],
   ];
 
@@ -52,8 +53,13 @@ export default function CompletePage() {
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 11a3 3 0 11-6 0 3 3 0 016 0z" />
           </svg>
           <p>
-            <span className="font-semibold">Kiosk {printJob.kioskId}</span>
-            <span className="text-text-muted"> · look for the tray marked &quot;{printJob.kioskId}&quot; on the right side.</span>
+            <span className="break-all font-semibold">Kiosk {printJob.kioskId}</span>
+            {/* A long code is not repeated: it is already on the line above. */}
+            {printJob.kioskId.length <= 14 ? (
+              <span className="text-text-muted"> · look for the tray marked &quot;{printJob.kioskId}&quot; on the right side.</span>
+            ) : (
+              <span className="text-text-muted"> · collect from the output tray on the right side.</span>
+            )}
           </p>
         </div>
 

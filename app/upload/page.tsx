@@ -6,6 +6,7 @@ import { ProgressBar } from '@/components/ProgressBar';
 import { SessionTimer } from '@/components/SessionTimer';
 import { useState, useRef, useEffect } from 'react';
 import { createSession, uploadDocument } from '@/lib/api/client';
+import { ErrorCard } from '@/components/ErrorCard';
 
 export default function UploadPage() {
   const router = useRouter();
@@ -15,6 +16,8 @@ export default function UploadPage() {
   const [progress, setProgress] = useState(0);
   const [uploaded, setUploaded] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const lastFile = useRef<File | null>(null);
+  const [uploadError, setUploadError] = useState<{ title: string; message: string; reassurance?: string; canRetry?: boolean } | null>(null);
 
   // Uploading needs a real backend session; without one, go back and get one.
   useEffect(() => {
@@ -29,14 +32,41 @@ export default function UploadPage() {
   }, [router]);
 
   const handleFile = async (file: File) => {
+    lastFile.current = file;
+    setUploadError(null);
+
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      setUploadError({
+        title: "You're offline",
+        message: 'Your file can’t be sent without a connection.',
+        reassurance: 'Reconnect, then tap Try again. Nothing has been charged.',
+        canRetry: true,
+      });
+      return;
+    }
+
     const validTypes = ['application/pdf', 'image/png', 'image/jpeg'];
     if (!validTypes.includes(file.type)) {
-      alert('Please upload PDF, PNG, or JPEG files only');
+      setUploadError({
+        title: "We can't print that file type",
+        message: 'Please choose a PDF, PNG or JPEG file.',
+      });
+      return;
+    }
+
+    if (file.size === 0) {
+      setUploadError({
+        title: 'That file is empty',
+        message: 'There is nothing in this file to print. Please choose a different one.',
+      });
       return;
     }
 
     if (file.size > 10 * 1024 * 1024) {
-      alert('File size must be less than 10MB');
+      setUploadError({
+        title: 'That file is too big',
+        message: `The limit is 10 MB and this file is ${(file.size / 1024 / 1024).toFixed(1)} MB. Try a smaller file or compress it first.`,
+      });
       return;
     }
 
@@ -77,7 +107,12 @@ export default function UploadPage() {
       router.push('/preview');
     } catch (error: any) {
       console.error('Upload failed:', error);
-      alert('Upload failed: ' + (error.message || 'Unknown error'));
+      setUploadError({
+        title: "Your file didn't upload",
+        message: error?.message || 'Something went wrong while sending your file.',
+        reassurance: "You haven't been charged.",
+        canRetry: true,
+      });
       setUploading(false);
       setProgress(0);
     }
@@ -92,6 +127,8 @@ export default function UploadPage() {
 
   const handleFileInput = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    // Cleared so choosing the same file again still fires a change event.
+    e.target.value = '';
     if (file) handleFile(file);
   };
 
@@ -123,6 +160,25 @@ export default function UploadPage() {
       {/* Upload Zone */}
       <div className="flex-1 p-4 flex items-center justify-center">
         <div className="max-w-2xl w-full animate-on-scroll-scale">
+          {uploadError && (
+            <div className="mb-4">
+              <ErrorCard
+                title={uploadError.title}
+                message={uploadError.message}
+                reassurance={uploadError.reassurance}
+                action={
+                  uploadError.canRetry && lastFile.current
+                    ? { label: 'Try again', onClick: () => handleFile(lastFile.current!) }
+                    : { label: 'Choose another file', onClick: () => fileInputRef.current?.click() }
+                }
+                secondary={
+                  uploadError.canRetry
+                    ? { label: 'Choose another file', onClick: () => fileInputRef.current?.click() }
+                    : undefined
+                }
+              />
+            </div>
+          )}
           <div
             onDragOver={(e) => {
               e.preventDefault();
@@ -130,7 +186,7 @@ export default function UploadPage() {
             }}
             onDragLeave={() => setIsDragging(false)}
             onDrop={handleDrop}
-            className={`border-3 border-dashed rounded-2xl p-10 text-center transition-all duration-200 ${
+            className={`border-3 border-dashed rounded-2xl p-6 text-center transition-all duration-200 min-h-[18rem] flex flex-col items-center justify-center ${
               isDragging
                 ? 'border-primary bg-primary/5 shadow-lg shadow-primary/10'
                 : 'border-border bg-surface-secondary'
@@ -138,7 +194,7 @@ export default function UploadPage() {
           >
             {uploading ? (
               <div className="space-y-4">
-                <div className="inline-flex items-center justify-center w-20 h-20 bg-primary/10 rounded-2xl animate-pulse">
+                <div className="inline-flex items-center justify-center w-16 h-16 bg-primary/10 rounded-2xl animate-pulse">
                   <svg className="w-10 h-10 text-primary" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12" />
                   </svg>
@@ -160,13 +216,13 @@ export default function UploadPage() {
               </div>
             ) : (
               <>
-                <div className="inline-flex items-center justify-center w-20 h-20 bg-primary/10 rounded-2xl mb-5">
+                <div className="inline-flex items-center justify-center w-16 h-16 bg-primary/10 rounded-2xl mb-4">
                   <svg className="w-10 h-10 text-primary" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12" />
                   </svg>
                 </div>
 
-                <h2 className="text-2xl font-bold text-text mb-1.5">
+                <h2 className="text-xl font-bold text-text mb-1">
                   Drop your file here
                 </h2>
                 <p className="text-text-muted mb-6">
@@ -183,7 +239,7 @@ export default function UploadPage() {
 
                 <button
                   onClick={() => fileInputRef.current?.click()}
-                  className="px-8 py-4 bg-primary hover:bg-primary-dark text-white rounded-xl font-semibold text-lg transition-all shadow-lg shadow-primary/20 active:scale-[0.97]"
+                  className="px-8 py-3.5 bg-primary hover:bg-primary-dark text-white rounded-xl font-semibold text-lg transition-all shadow-lg shadow-primary/20 active:scale-[0.97]"
                 >
                   Browse Files
                 </button>

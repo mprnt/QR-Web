@@ -1,9 +1,11 @@
 'use client';
 
+import { formatINR, pluralize } from '@/lib/format';
 import { useRouter } from 'next/navigation';
 import { usePrintJob } from '@/context/PrintJobContext';
 import { ProgressBar } from '@/components/ProgressBar';
 import { SessionTimer } from '@/components/SessionTimer';
+import { countPagesInRange } from '@/lib/jobState';
 import { useEffect } from 'react';
 
 interface SegmentedProps<T extends string> {
@@ -48,6 +50,23 @@ export default function SettingsPage() {
 
   const hasDocument = !!printJob.document.documentId;
 
+  // A custom range must name at least one real page, or it would print nothing
+  // (or silently everything). Pages past the end are ignored, and we say so.
+  const custom = settings.pageRange === 'custom';
+  const typed = (settings.customRange ?? '').trim();
+  const validPages = custom && typed ? countPagesInRange(typed, document.pages) : 0;
+  const rangeInvalid = custom && validPages === 0;
+  const minChargeApplies = !!printJob.rates && !rangeInvalid && pricing.total > pricing.totalPages * pricing.basePrice + 0.001;
+  const rangeHint = !custom
+    ? null
+    : !typed
+      ? `Enter the pages to print, like 1-3, 5. This document has ${pluralize(document.pages, 'page')}.`
+      : validPages === 0
+        ? `We couldn't find any pages there. Use numbers like 1-3, 5 (1 to ${document.pages}).`
+        : /\d+/.test(typed) && Math.max(...(typed.match(/\d+/g) ?? ['0']).map(Number)) > document.pages
+          ? `This document only has ${pluralize(document.pages, 'page')}, so pages after that are skipped.`
+          : null;
+
   useEffect(() => {
     if (hydrated && !hasDocument) {
       router.push('/upload');
@@ -59,8 +78,8 @@ export default function SettingsPage() {
   }
 
   const colorOptions = [
-    { value: 'bw' as const, label: 'B&W', price: rates ? `₹${rates.bwPerPage} / page` : '…', swatch: 'bg-text' },
-    { value: 'color' as const, label: 'Colour', price: rates ? `₹${rates.colorPerPage} / page` : '…', swatch: 'bg-gradient-to-br from-amber-500 via-red-500 to-primary' },
+    { value: 'bw' as const, label: 'B&W', price: rates ? `${formatINR(rates.bwPerPage)} / page` : '…', swatch: 'bg-text' },
+    { value: 'color' as const, label: 'Colour', price: rates ? `${formatINR(rates.colorPerPage)} / page` : '…', swatch: 'bg-gradient-to-br from-amber-500 via-red-500 to-primary' },
   ];
 
   return (
@@ -102,7 +121,7 @@ export default function SettingsPage() {
                   role="radio"
                   aria-checked={selected}
                   onClick={() => updateSettings({ colorMode: o.value })}
-                  className={`flex items-center gap-3 rounded-2xl p-4 text-left transition-all ${
+                  className={`flex items-center gap-2.5 rounded-2xl p-3 min-[360px]:gap-3 min-[360px]:p-4 text-left transition-all ${
                     selected ? 'border-2 border-primary bg-primary/10' : 'border border-border hover:border-primary/40'
                   }`}
                 >
@@ -165,8 +184,14 @@ export default function SettingsPage() {
                     onChange={(e) => updateSettings({ customRange: e.target.value })}
                     placeholder={`e.g. 1-3, 5 (of ${document.pages})`}
                     aria-label="Pages to print"
-                    className="w-full px-4 py-3 rounded-xl bg-surface-secondary border border-border text-text placeholder-text-muted focus:outline-none focus:ring-2 focus:ring-primary/50"
+                    aria-invalid={rangeInvalid}
+                    className={`w-full px-4 py-3 rounded-xl bg-surface-secondary border text-text placeholder-text-muted focus:outline-none focus:ring-2 focus:ring-primary/50 ${
+                      rangeInvalid && typed ? 'border-error' : 'border-border'
+                    }`}
                   />
+                  {rangeHint && (
+                    <p className={`mt-1.5 text-xs ${rangeInvalid && typed ? 'text-error' : 'text-text-muted'}`}>{rangeHint}</p>
+                  )}
                 </div>
               )}
             </div>
@@ -211,14 +236,18 @@ export default function SettingsPage() {
             <div>
               <div className="text-sm text-text-muted">Estimated cost</div>
               <div className="text-sm text-text-muted">
-                {pricing.totalPages} pages{rates && ` · ₹${pricing.basePrice}/page`}
+                {rangeInvalid ? 'Choose pages to see the cost' : <>{pluralize(pricing.totalPages, 'page')}{rates && ` · ${formatINR(pricing.basePrice)}/page`}</>}
+              </div>
+              <div className="text-xs text-text-muted">
+                {minChargeApplies && rates ? `Minimum charge ${formatINR(rates.minCharge)} applies` : null}
               </div>
             </div>
-            <div className="text-3xl font-black text-primary">{rates ? `₹${pricing.total}` : '…'}</div>
+            <div className="text-2xl min-[360px]:text-3xl font-black text-primary">{rates && !rangeInvalid ? formatINR(pricing.total) : '—'}</div>
           </div>
           <button
             onClick={() => router.push('/review')}
-            className="w-full py-4 bg-primary hover:bg-primary-dark text-white rounded-xl font-semibold transition-all flex items-center justify-center gap-2 shadow-lg shadow-primary/20 active:scale-[0.98]"
+            disabled={rangeInvalid}
+            className="w-full py-4 disabled:opacity-50 disabled:cursor-not-allowed bg-primary hover:bg-primary-dark text-white rounded-xl font-semibold transition-all flex items-center justify-center gap-2 shadow-lg shadow-primary/20 active:scale-[0.98]"
           >
             Continue to Review
             <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">

@@ -372,3 +372,23 @@ button:active:not(:disabled) {
     stroke-dashoffset: 0;
   }
 }
+
+/* ============================================================
+   SHORT SCREENS (phone held sideways)
+   A pinned header plus a pinned footer can fill the whole screen, leaving
+   a sliver for the content. On short screens both scroll with the page.
+   ============================================================ */
+@media (max-height: 480px) {
+  .sticky.top-0,
+  .fixed.bottom-0 {
+    position: static;
+  }
+
+  .pb-52,
+  .pb-48,
+  .pb-40,
+  .pb-36,
+  .pb-24 {
+    padding-bottom: 1rem;
+  }
+}
