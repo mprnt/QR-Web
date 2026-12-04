@@ -11,18 +11,31 @@ import {
   msUntil,
   needsJobSync,
   toStored,
+  type KioskOptions,
   type PrintJob,
   type ServerSession,
 } from '../lib/jobState.ts';
 
 const order = { keyId: 'rzp_test_x', orderId: 'order_1', amount: 20, currency: 'INR' };
 
+/** Options as GET /public/options returns them, for a kiosk that prints one paper in both colour modes. */
+const kioskOptions: KioskOptions = {
+  kioskId: 'KIOSK007',
+  currency: 'INR',
+  minCharge: 0,
+  options: [
+    { paperType: 'A4_PLAIN', label: 'A4 Plain', paperSize: 'a4', finish: 'plain', colorMode: 'bw', pricePerPage: 2, doubleSided: true, maxCopies: 10 },
+    { paperType: 'A4_PLAIN', label: 'A4 Plain', paperSize: 'a4', finish: 'plain', colorMode: 'color', pricePerPage: 5, doubleSided: true, maxCopies: 10 },
+  ],
+};
+
 function jobWithOrder(): PrintJob {
   return {
     ...defaultPrintJob,
     backendSessionId: 'sess-1',
     sessionToken: 'tok',
-    rates: { bwPerPage: 2, colorPerPage: 5, minCharge: 0 },
+    printOptions: kioskOptions,
+    settings: { ...defaultPrintJob.settings, paperType: 'A4_PLAIN' },
     document: { ...defaultPrintJob.document, documentId: 'doc-1', name: 'a.pdf', pages: 5 },
     printJobId: 'job-1',
     jobPricing: { pricePerPage: 2, totalPages: 5, totalAmount: 10 },
@@ -138,23 +151,27 @@ test('timer counts down to the backend expiresAt (bug 4)', () => {
   assert.equal(msUntil('garbage', now), null);
 });
 
-test('estimate uses the kiosk rates from the dashboard, per side and copy', () => {
-  const rates = { bwPerPage: 3, colorPerPage: 7, minCharge: 0 };
+test('estimate uses the price of the chosen kiosk option, per side and copy', () => {
   const document = { ...defaultPrintJob.document, pages: 5 };
-  const bw = getPricing({ ...defaultPrintJob.settings, copies: 2 }, document, rates);
-  assert.deepEqual(bw, { basePrice: 3, totalPages: 10, total: 30 });
-  const colorDouble = getPricing(
-    { ...defaultPrintJob.settings, colorMode: 'color', printSides: 'double', copies: 2 },
-    document,
-    rates
-  );
-  assert.deepEqual(colorDouble, { basePrice: 7, totalPages: 6, total: 42 });
-  const withMin = getPricing(defaultPrintJob.settings, { ...document, pages: 1 }, { ...rates, minCharge: 10 });
+  const settings = { ...defaultPrintJob.settings, paperType: 'A4_PLAIN' };
+  const bw = getPricing({ ...settings, copies: 2 }, document, kioskOptions);
+  assert.deepEqual(bw, { basePrice: 2, totalPages: 10, total: 20 });
+  const colorDouble = getPricing({ ...settings, colorMode: 'color', printSides: 'double', copies: 2 }, document, kioskOptions);
+  assert.deepEqual(colorDouble, { basePrice: 5, totalPages: 6, total: 30 });
+  const withMin = getPricing(settings, { ...document, pages: 1 }, { ...kioskOptions, minCharge: 10 });
   assert.equal(withMin.total, 10);
 });
 
-test('without backend rates there is no price, only the page count', () => {
+test('without backend options there is no price, only the page count', () => {
   const document = { ...defaultPrintJob.document, pages: 3 };
-  assert.deepEqual(getPricing(defaultPrintJob.settings, document, null), { basePrice: 0, totalPages: 3, total: 0 });
-  assert.equal(defaultPrintJob.rates, null, 'no hardcoded default rates');
+  const settings = { ...defaultPrintJob.settings, paperType: 'A4_PLAIN' };
+  assert.deepEqual(getPricing(settings, document, null), { basePrice: 0, totalPages: 3, total: 0 });
+  assert.equal(defaultPrintJob.printOptions, null, 'no hardcoded default options');
+  assert.equal(defaultPrintJob.settings.paperType, '', 'no paper assumed before the kiosk offers one');
+});
+
+test('a paper the kiosk does not offer has no price', () => {
+  const document = { ...defaultPrintJob.document, pages: 3 };
+  const unavailable = { ...defaultPrintJob.settings, paperType: 'A3_GLOSSY' };
+  assert.deepEqual(getPricing(unavailable, document, kioskOptions), { basePrice: 0, totalPages: 3, total: 0 });
 });

@@ -5,30 +5,20 @@ import { homeHref, usePrintJob } from '@/context/PrintJobContext';
 import { useEffect, useState } from 'react';
 import { getJobStatus } from '@/lib/api/client';
 import { jobStatusWS } from '@/lib/websocket';
+import { SupportBlock } from '@/components/SupportBlock';
+import { shortFileName } from '@/lib/format';
+import { StatusCard, type Motion, type Tone } from '@/components/StatusCard';
 import {
   isTerminalStatus,
   nextPollDelay,
   POLL_ERRORS_BEFORE_NOTICE,
-  POLL_MAX_MS,
+  POLL_SLOW_MS,
   POLL_SLOW_AFTER_MS,
   progressFor,
 } from '@/lib/polling';
 
-type Tone = 'primary' | 'success' | 'warning' | 'error';
-type Motion = 'idle' | 'print' | 'stop' | 'done';
-
-const STEP_LABELS = ['Paid', 'Queued', 'Preparing', 'Printing', 'Ready'];
-
 /** Index of the step in progress. Steps before it are done; 5 means all of them. */
 const STEP_FOR_STATUS: Record<string, number> = { queued: 1, assigned: 2, printing: 3, completed: 5 };
-
-/** Gradient endpoints for the status card, one per tone. */
-const CARD_BACKGROUND: Record<Tone, string> = {
-  primary: 'linear-gradient(160deg, rgb(var(--color-primary)), rgb(var(--color-primary-light)))',
-  success: 'linear-gradient(160deg, #15803d, #22c55e)',
-  warning: 'linear-gradient(160deg, #b45309, #f59e0b)',
-  error: 'linear-gradient(160deg, #b91c1c, #dc2626)',
-};
 
 export default function ProcessingPage() {
   const router = useRouter();
@@ -111,7 +101,7 @@ export default function ProcessingPage() {
       if (slow) setDelayed(true);
       pollTimer = setTimeout(
         pollJobStatus,
-        slow ? POLL_MAX_MS : nextPollDelay(failures)
+        slow ? Math.max(POLL_SLOW_MS, nextPollDelay(failures)) : nextPollDelay(failures)
       );
     };
 
@@ -193,8 +183,12 @@ export default function ProcessingPage() {
               ? 'Printing your document'
               : 'Checking your print…';
 
+  // A long raw printer message is for the shop staff, not the customer: show a
+  // plain sentence and keep the original text in the support block below.
+  const rawError = error ?? '';
+  const friendlyError = rawError.length > 80 ? 'The printer ran into a problem.' : rawError;
   const subtitle = failed
-    ? error
+    ? friendlyError
     : completed
       ? 'Collect them from the tray at the kiosk.'
       : delayed
@@ -208,7 +202,7 @@ export default function ProcessingPage() {
               : 'One moment please.';
 
   const note = failed
-    ? { tone: 'error' as const, text: 'An error occurred during printing. Please show this screen to the shop staff.' }
+    ? { tone: 'error' as const, text: "Your payment is recorded. Please show this screen to the shop staff so they can help." }
     : delayed
       ? { tone: 'warning' as const, text: 'Nothing is wrong with your job. Shop staff can see it if you need help.' }
       : completed
@@ -216,27 +210,22 @@ export default function ProcessingPage() {
         : { tone: 'info' as const, text: 'You can keep this page open. If it reloads, your job is still safe.' };
 
   return (
-    <div className="min-h-screen bg-surface flex items-center justify-center p-4">
-      {/* my-auto instead of centring the whole column: a tall column on a phone
-          is no longer pushed off the top of the screen. */}
-      <div className="my-auto w-full max-w-md">
-        <div
-          className="animate-on-scroll-scale relative overflow-hidden rounded-2xl p-5 text-center text-white shadow-lg"
-          style={{ background: CARD_BACKGROUND[tone] }}
-        >
-          <StatusPrinter tone={tone} motion={motion} />
-
-          <h1 className="text-xl font-bold leading-tight">{title}</h1>
-          <p className="mt-1 text-sm text-white/85">{subtitle}</p>
-
-          {!failed && (
-            <span className="mt-3 inline-block rounded-full bg-white/20 px-3 py-1 text-xs font-bold tabular-nums">
-              {progress}%
-            </span>
-          )}
-
-          {/* A failure with no earlier status seen still happened while printing. */}
-          <StepTracker step={failed ? Math.max(step, 3) : step} failed={failed} delayed={delayed} />
+    <div className="min-h-screen bg-surface px-4 pb-8 pt-[max(1.5rem,env(safe-area-inset-top))]">
+      {/* Top-aligned, not centred: the card sits in the same place in every
+          state, so it no longer jumps when the status text changes length. */}
+      <div className="mx-auto w-full max-w-md">
+        <div className="animate-on-scroll-scale">
+          <StatusCard
+            tone={tone}
+            motion={motion}
+            title={title}
+            subtitle={subtitle}
+            progress={failed ? undefined : progress}
+            // A failure with no earlier status seen still happened while printing.
+            step={failed ? Math.max(step, 3) : step}
+            failed={failed}
+            delayed={delayed}
+          />
         </div>
 
         {note && (
@@ -255,9 +244,19 @@ export default function ProcessingPage() {
           </div>
         )}
 
+        {failed && (
+          <SupportBlock
+            references={[
+              { label: 'Job', value: printJob.printJobId },
+              { label: 'Payment', value: printJob.payment.transactionId },
+              { label: 'Printer says', value: rawError.length > 80 ? rawError : undefined },
+            ]}
+          />
+        )}
+
         <div className="mt-4 rounded-xl bg-surface-secondary p-4">
-          <DetailRow label="Document" value={printJob.document.name} />
-          <DetailRow label="Pages" value={String(printJob.jobPricing?.totalPages ?? printJob.pricing.totalPages)} />
+          <DetailRow label="Document" value={shortFileName(printJob.document.name, 22)} />
+          <DetailRow label="Pages (all copies)" value={String(printJob.jobPricing?.totalPages ?? printJob.pricing.totalPages)} />
           <DetailRow label="Kiosk" value={printJob.kioskId} />
           <DetailRow label="Transaction ID" value={printJob.payment.transactionId ?? '—'} />
         </div>
@@ -266,91 +265,11 @@ export default function ProcessingPage() {
   );
 }
 
-/** The printer in the card. Its paper and badge move according to the motion. */
-function StatusPrinter({ tone, motion }: { tone: Tone; motion: Motion }) {
-  const badge =
-    tone === 'success' ? (
-      <g className="pp-badge text-success">
-        <circle cx="128" cy="30" r="15" fill="#fff" />
-        <path className="pp-tick" d="M121 30l5 5 9-10" fill="none" stroke="currentColor" strokeWidth={3} strokeLinecap="round" strokeLinejoin="round" />
-      </g>
-    ) : tone === 'error' ? (
-      <g className="pp-badge text-error">
-        <circle cx="128" cy="30" r="15" fill="#fff" />
-        <path d="M128 23v9M128 36v.5" stroke="currentColor" strokeWidth={3} strokeLinecap="round" />
-      </g>
-    ) : tone === 'warning' ? (
-      <g className="pp-badge text-warning">
-        <circle cx="128" cy="30" r="15" fill="#fff" />
-        <path d="M128 23v8M128 35v.5" stroke="currentColor" strokeWidth={3} strokeLinecap="round" />
-      </g>
-    ) : null;
-
-  return (
-    <div className={`relative mx-auto mb-3 flex h-20 w-24 items-center justify-center pp-${motion}`}>
-      {(tone === 'primary' || tone === 'warning') && <span className="pp-ring" aria-hidden="true" />}
-      <svg viewBox="0 0 160 140" className="h-full w-full" aria-hidden="true">
-        <ellipse cx="80" cy="130" rx="58" ry="6" fill="rgba(0,0,0,0.18)" />
-        <rect className="pp-paper" x="50" y="10" width="60" height="58" rx="4" fill="#fff" />
-        <line x1="60" y1="26" x2="100" y2="26" stroke="rgba(0,0,0,0.15)" strokeWidth={3} strokeLinecap="round" />
-        <line x1="60" y1="38" x2="92" y2="38" stroke="rgba(0,0,0,0.15)" strokeWidth={3} strokeLinecap="round" />
-        <line x1="60" y1="50" x2="96" y2="50" stroke="rgba(0,0,0,0.15)" strokeWidth={3} strokeLinecap="round" />
-        <rect x="14" y="62" width="132" height="50" rx="12" fill="rgba(255,255,255,0.92)" />
-        <circle cx="126" cy="84" r="5" fill="rgb(var(--color-success))" />
-        <rect x="36" y="100" width="88" height="22" rx="5" fill="rgba(255,255,255,0.6)" />
-        {badge}
-      </svg>
-    </div>
-  );
-}
-
-/** Paid → Queued → Preparing → Printing → Ready. */
-function StepTracker({ step, failed, delayed }: { step: number; failed: boolean; delayed: boolean }) {
-  // Nodes sit between 10% and 90% of the width, so the fill covers 80% at most.
-  const fillFraction = Math.min(step, STEP_LABELS.length - 1) / (STEP_LABELS.length - 1);
-
-  return (
-    <ol className="relative mt-6 flex w-full justify-between" aria-label="Print progress">
-      <div aria-hidden="true" className="absolute left-[10%] right-[10%] top-[11px] h-0.5 bg-white/30" />
-      <div
-        aria-hidden="true"
-        className="absolute left-[10%] top-[11px] h-0.5 bg-white transition-all duration-700 ease-out"
-        style={{ width: `${fillFraction * 80}%` }}
-      />
-      {STEP_LABELS.map((label, i) => {
-        const done = i === 0 || i < step;
-        const current = !done && i === step;
-        const flagged = current && (failed || delayed);
-        return (
-          <li key={label} className="relative flex w-12 flex-col items-center gap-1.5">
-            <span
-              className={`flex h-6 w-6 items-center justify-center rounded-full border-2 text-[11px] font-bold ${
-                done
-                  ? 'border-white bg-white text-primary'
-                  : flagged
-                    ? 'border-white bg-white/0 text-white'
-                    : current
-                      ? 'border-white bg-white/0 text-white animate-pulse'
-                      : 'border-white/40 bg-white/10 text-white/70'
-              }`}
-            >
-              {done ? '✓' : flagged ? (failed ? '×' : '!') : i + 1}
-            </span>
-            <span className={`text-[11px] ${current || done ? 'font-semibold text-white' : 'text-white/70'}`}>
-              {label}
-            </span>
-          </li>
-        );
-      })}
-    </ol>
-  );
-}
-
 function DetailRow({ label, value }: { label: string; value: string }) {
   return (
-    <div className="flex items-center justify-between gap-4 border-b border-border py-2.5 text-sm last:border-b-0">
+    <div className="flex items-start justify-between gap-4 border-b border-border py-2.5 text-sm last:border-b-0">
       <span className="text-text-muted">{label}</span>
-      <span className="max-w-[60%] truncate text-right font-semibold text-text">{value}</span>
+      <span className="min-w-0 max-w-[65%] break-all text-right font-semibold text-text">{value}</span>
     </div>
   );
 }

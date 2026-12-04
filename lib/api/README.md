@@ -16,9 +16,10 @@ Complete integration with MPRNT backend API (http://localhost:3000/api/v1)
 - Stores `documentId`, `pageCount`, `fileType` from backend
 
 ### 3. **Settings Page** (`app/settings/page.tsx`)
-- User configures print settings locally
-- No backend call on this page
-- Frontend calculates estimated price
+- Loads the kiosk's print options from `GET /api/v1/public/options?kioskId=…`
+- The customer can only pick a paper type, colour mode, copies and sides that the kiosk offers
+- Price per page comes from the chosen option; the minimum charge comes from the same response
+- An empty list shows "no options available at this kiosk right now"
 
 ### 4. **Review Page** (`app/review/page.tsx`)
 - Creates print job via `POST /api/v1/sessions/:sessionId/print-jobs`
@@ -30,7 +31,7 @@ Complete integration with MPRNT backend API (http://localhost:3000/api/v1)
     pageRange: 'all' | 'custom',
     customRange?: string,
     printSides: 'single' | 'double',
-    paperSize: 'a4' | 'letter',
+    paperType: string,  // catalogue code such as A4_GLOSSY
     orientation: 'portrait' | 'landscape'
   }
   ```

@@ -1,5 +1,6 @@
 'use client';
 
+import { formatBytes, formatINR, pluralize, shortFileName } from '@/lib/format';
 import { useRouter } from 'next/navigation';
 import { usePrintJob } from '@/context/PrintJobContext';
 import { ProgressBar } from '@/components/ProgressBar';
@@ -13,7 +14,8 @@ import {
   updatePrintJobSettings,
   uploadDocument,
 } from '@/lib/api/client';
-import { needsJobSync, type JobPricing } from '@/lib/jobState';
+import { ErrorCard } from '@/components/ErrorCard';
+import { findOption, needsJobSync, type JobPricing } from '@/lib/jobState';
 
 function toJobPricing(pricing: { pricePerPage: number; totalPages: number; totalAmount: number }): JobPricing {
   return {
@@ -59,11 +61,12 @@ export default function ReviewPage() {
       pageRange: printJob.settings.pageRange,
       customRange: printJob.settings.pageRange === 'custom' ? printJob.settings.customRange : undefined,
       printSides: printJob.settings.printSides,
-      paperSize: printJob.settings.paperSize,
+      paperType: printJob.settings.paperType,
       orientation: printJob.settings.orientation,
     };
 
     try {
+      if (!printJob.settings.paperType) throw new Error('Choose a paper on the settings page first.');
       const sessionId = printJob.backendSessionId;
       if (!sessionId) throw new Error('Your session has ended. Please scan the kiosk QR code again.');
 
@@ -118,6 +121,8 @@ export default function ReviewPage() {
   }
 
   const jobPricing = needsJobSync(printJob) ? undefined : printJob.jobPricing;
+  const paperOption = findOption(printJob.printOptions, printJob.settings.paperType, printJob.settings.colorMode);
+  const paperLabel = paperOption ? [paperOption.label, paperOption.paperSize].filter(Boolean).join(' · ') : '—';
 
   const settingsDisplay = [
     { label: 'Color Mode', value: printJob.settings.colorMode === 'bw' ? 'Black & White' : 'Color' },
@@ -129,7 +134,7 @@ export default function ReviewPage() {
           ? printJob.settings.customRange
           : `All (${printJob.document.pages})`,
     },
-    { label: 'Paper Size', value: printJob.settings.paperSize.toUpperCase() },
+    { label: 'Paper', value: paperLabel },
     { label: 'Orientation', value: printJob.settings.orientation.charAt(0).toUpperCase() + printJob.settings.orientation.slice(1) },
     { label: 'Print Sides', value: printJob.settings.printSides === 'single' ? 'Single-Sided' : 'Double-Sided' },
   ];
@@ -165,7 +170,7 @@ export default function ReviewPage() {
       </div>
 
       {/* Review Area */}
-      <div className="flex-1 p-4 overflow-y-auto pb-48">
+      <div className="flex-1 p-4 overflow-y-auto pb-36">
         <div className="max-w-2xl mx-auto space-y-6">
           {/* Document Summary */}
           <div className="bg-surface-secondary rounded-xl p-6 animate-on-scroll">
@@ -178,12 +183,12 @@ export default function ReviewPage() {
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M7 21h10a2 2 0 002-2V9.414a1 1 0 00-.293-.707l-5.414-5.414A1 1 0 0012.586 3H7a2 2 0 00-2 2v14a2 2 0 002 2z" />
                 </svg>
               </div>
-              <div className="flex-1">
-                <h3 className="font-semibold text-text mb-1">{printJob.document.name}</h3>
+              <div className="flex-1 min-w-0">
+                <h3 className="font-semibold text-text mb-1 break-all" title={printJob.document.name}>{shortFileName(printJob.document.name)}</h3>
                 <div className="flex items-center gap-3 text-sm text-text-muted">
-                  <span>{printJob.document.pages} pages</span>
+                  <span>{pluralize(printJob.document.pages, 'page')}</span>
                   <span>•</span>
-                  <span>{(printJob.document.size / 1024 / 1024).toFixed(2)} MB</span>
+                  <span>{formatBytes(printJob.document.size)}</span>
                 </div>
               </div>
             </div>
@@ -216,17 +221,23 @@ export default function ReviewPage() {
             <div className="space-y-3">
               <div className="flex items-center justify-between py-2">
                 <span className="text-text-muted">Base Price per Page</span>
-                <span className="font-semibold text-text">{jobPricing ? `₹${jobPricing.pricePerPage}` : printJob.rates ? `₹${printJob.pricing.basePrice}` : '…'}</span>
+                <span className="font-semibold text-text">{jobPricing ? formatINR(jobPricing.pricePerPage) : printJob.printOptions ? formatINR(printJob.pricing.basePrice) : '…'}</span>
               </div>
               <div className="flex items-center justify-between py-2">
                 <span className="text-text-muted">Total Pages</span>
                 <span className="font-semibold text-text">{jobPricing ? jobPricing.totalPages : printJob.pricing.totalPages}</span>
               </div>
+              {jobPricing && jobPricing.totalAmount > jobPricing.pricePerPage * jobPricing.totalPages + 0.001 && (
+                <div className="flex items-center justify-between py-2">
+                  <span className="text-text-muted">Minimum charge applied</span>
+                  <span className="font-semibold text-text">{formatINR(jobPricing.totalAmount)}</span>
+                </div>
+              )}
               <div className="flex items-center justify-between py-3 border-t-2 border-border">
                 {jobPricing ? (
                   <>
                     <span className="text-lg font-bold text-text">Total Cost</span>
-                    <span className="text-2xl font-bold text-primary">₹{jobPricing.totalAmount}</span>
+                    <span className="text-2xl font-bold text-primary">{formatINR(jobPricing.totalAmount)}</span>
                   </>
                 ) : (
                   <>
@@ -236,20 +247,20 @@ export default function ReviewPage() {
                         {isSyncing ? 'Confirming final price…' : 'Final price not confirmed yet'}
                       </span>
                     </span>
-                    <span className="text-2xl font-bold text-text-muted">{printJob.rates ? `₹${printJob.pricing.total}` : '…'}</span>
+                    <span className="text-2xl font-bold text-text-muted">{printJob.printOptions ? formatINR(printJob.pricing.total) : '…'}</span>
                   </>
                 )}
               </div>
               {syncError && (
-                <div role="alert" className="bg-error/5 border border-error/20 rounded-lg p-3 text-sm text-text">
-                  <p>{syncError}</p>
-                  <button
-                    onClick={() => (needsReupload ? router.push('/upload') : setSyncError(null))}
-                    className="mt-2 text-primary font-medium hover:underline"
-                  >
-                    {needsReupload ? 'Upload again' : 'Try again'}
-                  </button>
-                </div>
+                <ErrorCard
+                  title={needsReupload ? 'Please upload your file again' : "We couldn't confirm the price"}
+                  message={syncError}
+                  reassurance="You haven't been charged."
+                  action={{
+                    label: needsReupload ? 'Upload again' : 'Try again',
+                    onClick: () => (needsReupload ? router.push('/upload') : setSyncError(null)),
+                  }}
+                />
               )}
             </div>
           </div>
@@ -274,16 +285,14 @@ export default function ReviewPage() {
       </div>
 
       {/* Bottom Action Bar */}
-      <div className="fixed bottom-0 left-0 right-0 bg-surface border-t border-border p-4 shadow-lg">
+      <div className="fixed bottom-0 left-0 right-0 bg-surface border-t border-border px-4 pt-3 pb-[max(1rem,env(safe-area-inset-bottom))] shadow-lg">
         <div className="max-w-2xl mx-auto">
-          <div className="bg-warning/10 border border-warning/20 rounded-lg p-3 mb-4 flex items-start gap-2">
-            <svg className="w-5 h-5 text-warning flex-shrink-0 mt-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <p className="mb-2.5 flex items-center justify-center gap-1.5 text-xs text-text-muted">
+            <svg className="h-4 w-4 flex-shrink-0 text-warning" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
             </svg>
-            <p className="text-sm text-warning">
-              Please review your order carefully. Once payment is confirmed, changes cannot be made.
-            </p>
-          </div>
+            Check your order. Changes can&apos;t be made after payment.
+          </p>
           <button
             onClick={handleProceedToPayment}
             disabled={isSyncing || !jobPricing}
@@ -299,7 +308,7 @@ export default function ReviewPage() {
               </>
             ) : (
               <>
-                {jobPricing ? `Proceed to Payment (₹${jobPricing.totalAmount})` : 'Proceed to Payment'}
+                {jobPricing ? `Proceed to Payment (${formatINR(jobPricing.totalAmount)})` : 'Proceed to Payment'}
                 <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 7l5 5m0 0l-5 5m5-5H6" />
                 </svg>

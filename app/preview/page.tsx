@@ -1,5 +1,6 @@
 'use client';
 
+import { formatBytes, pluralize, shortFileName } from '@/lib/format';
 import { useRouter } from 'next/navigation';
 import { usePrintJob } from '@/context/PrintJobContext';
 import { ProgressBar } from '@/components/ProgressBar';
@@ -9,7 +10,7 @@ import { Document, Page, pdfjs } from 'react-pdf';
 import 'react-pdf/dist/esm/Page/AnnotationLayer.css';
 import 'react-pdf/dist/esm/Page/TextLayer.css';
 
-pdfjs.GlobalWorkerOptions.workerSrc = `//unpkg.com/pdfjs-dist@${pdfjs.version}/build/pdf.worker.min.mjs`;
+pdfjs.GlobalWorkerOptions.workerSrc = `https://unpkg.com/pdfjs-dist@${pdfjs.version}/build/pdf.worker.min.mjs`;
 
 export default function PreviewPage() {
   const router = useRouter();
@@ -98,12 +99,12 @@ export default function PreviewPage() {
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M7 21h10a2 2 0 002-2V9.414a1 1 0 00-.293-.707l-5.414-5.414A1 1 0 0012.586 3H7a2 2 0 00-2 2v14a2 2 0 002 2z" />
                 </svg>
               </div>
-              <div className="flex-1">
-                <h3 className="text-lg font-bold text-text mb-1">{printJob.document.name}</h3>
+              <div className="flex-1 min-w-0">
+                <h3 className="text-base font-bold text-text mb-1 break-all" title={printJob.document.name}>{shortFileName(printJob.document.name)}</h3>
                 <div className="flex items-center gap-4 text-sm text-text-muted">
-                  <span>{printJob.document.pages} pages</span>
+                  <span>{pluralize(printJob.document.pages, 'page')}</span>
                   <span>•</span>
-                  <span>{(printJob.document.size / 1024 / 1024).toFixed(2)} MB</span>
+                  <span>{formatBytes(printJob.document.size)}</span>
                 </div>
               </div>
             </div>
@@ -117,6 +118,7 @@ export default function PreviewPage() {
                   file={printJob.document.file}
                   onLoadSuccess={onDocumentLoadSuccess}
                   loading={<div className="aspect-[8.5/11] flex items-center justify-center text-text-muted min-h-[400px]">Loading PDF...</div>}
+                  error={<div className="aspect-[8.5/11] flex items-center justify-center px-6 text-center text-sm text-text-muted min-h-[400px]">Preview isn&apos;t available right now. You can still continue.</div>}
                   className="max-w-full"
                 >
                   <Page
@@ -186,7 +188,7 @@ export default function PreviewPage() {
       </div>
 
       {/* Bottom Action Bar */}
-      <div className="fixed bottom-0 left-0 right-0 bg-surface border-t border-border p-4 shadow-lg">
+      <div className="fixed bottom-0 left-0 right-0 bg-surface border-t border-border px-4 pt-3 pb-[max(1rem,env(safe-area-inset-bottom))] shadow-lg">
         <div className="max-w-2xl mx-auto flex gap-4">
           <button
             onClick={() => router.push('/settings')}

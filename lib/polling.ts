@@ -9,6 +9,8 @@ export const TERMINAL_STATUSES: ReadonlySet<string> = new Set(['completed', 'fai
 
 export const POLL_BASE_MS = 2000;
 export const POLL_MAX_MS = 30000;
+/** Poll rate once a print is slow: a finished job should show up within seconds, not half a minute. */
+export const POLL_SLOW_MS = 10000;
 /**
  * After this long without a terminal status the customer is told the print is
  * slow (amber, not an error), and polling slows to POLL_MAX_MS. It never gives

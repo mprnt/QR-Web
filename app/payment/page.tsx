@@ -1,9 +1,12 @@
 'use client';
 
+import { formatINR, pluralize } from '@/lib/format';
 import { useRouter } from 'next/navigation';
 import { usePrintJob } from '@/context/PrintJobContext';
 import { ProgressBar } from '@/components/ProgressBar';
 import { SessionTimer } from '@/components/SessionTimer';
+import { ErrorCard } from '@/components/ErrorCard';
+import { SupportBlock } from '@/components/SupportBlock';
 import { useCallback, useEffect, useState } from 'react';
 import {
   APIError,
@@ -262,8 +265,7 @@ export default function PaymentPage() {
             setConfirming(false);
             updatePayment({ status: 'failed' });
             setError(
-              'We could not confirm your payment. Please do not pay again — if you were ' +
-                'charged, show this screen to the shop and they can sort it out.'
+              'We could not confirm your payment with our server just now.'
             );
             console.error('Payment verification failed', verifyError);
           }
@@ -334,48 +336,46 @@ export default function PaymentPage() {
       <div className="flex-1 p-4 overflow-y-auto pb-40">
         <div className="max-w-2xl mx-auto space-y-6">
           {/* Amount */}
-          <div className="bg-primary/5 border-2 border-primary/20 rounded-xl p-8 text-center animate-on-scroll">
+          <div className="bg-primary/5 border-2 border-primary/20 rounded-xl p-5 text-center animate-on-scroll">
             <div className="text-sm text-text-muted mb-2">Total Amount</div>
-            <div className="text-5xl font-black text-primary mb-2">₹{amount}</div>
+            <div className="text-4xl font-black text-primary mb-1">{formatINR(amount)}</div>
             <div className="text-sm text-text-muted">
-              {printJob.jobPricing?.totalPages ?? printJob.pricing.totalPages} pages • {printJob.settings.copies}{' '}
-              {printJob.settings.copies > 1 ? 'copies' : 'copy'}
+              {pluralize(printJob.settings.copies, 'copy', 'copies')} • {pluralize(printJob.jobPricing?.totalPages ?? printJob.pricing.totalPages, 'page')} in total
             </div>
           </div>
 
           {mismatch && (
-            <div
-              role="alert"
-              className="bg-error/5 border-2 border-error/20 rounded-xl p-4 animate-on-scroll text-sm text-text"
-            >
-              The amount paid did not match this print job, so it was not sent to the printer. Your
-              payment has been recorded for a refund. Please do not pay again; show this screen at the
-              shop.
-            </div>
+            <ErrorCard
+              tone="warning"
+              title="Your payment needs a quick check"
+              message="The amount paid didn't match this print job, so it wasn't sent to the printer."
+              reassurance="Your payment is recorded for a refund. Please don't pay again. Show this screen at the shop."
+              footer={<SupportBlock references={[
+                { label: 'Order', value: printJob.payment.orderId },
+                { label: 'Payment', value: printJob.payment.paymentId || printJob.payment.transactionId },
+              ]} />}
+            />
           )}
 
           {error && !mismatch && (
-            <div
-              role="alert"
-              className="bg-error/5 border-2 border-error/20 rounded-xl p-4 animate-on-scroll"
-            >
-              <div className="flex items-start gap-3">
-                <svg
-                  className="w-5 h-5 text-error flex-shrink-0 mt-0.5"
-                  fill="none"
-                  stroke="currentColor"
-                  viewBox="0 0 24 24"
-                >
-                  <path
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    strokeWidth={2}
-                    d="M12 9v2m0 4h.01M5.07 19h13.86a2 2 0 001.71-3L13.71 4a2 2 0 00-3.42 0L3.36 16a2 2 0 001.71 3z"
-                  />
-                </svg>
-                <p className="text-sm text-text">{error}</p>
-              </div>
-            </div>
+            <ErrorCard
+              // Once a payment id exists the money may have been taken, so never say it "failed".
+              tone={printJob.payment.paymentId ? 'warning' : 'error'}
+              title={
+                printJob.payment.paymentId
+                  ? "We couldn't confirm your payment yet"
+                  : printJob.payment.status === 'failed'
+                    ? "That payment didn't go through"
+                    : 'Something went wrong'
+              }
+              message={error}
+              reassurance={printJob.payment.paymentId ? "Please don't pay again. If you were charged, the shop can sort it out." : undefined}
+              footer={printJob.payment.paymentId ? <SupportBlock references={[
+                { label: 'Order', value: printJob.payment.orderId },
+                { label: 'Payment', value: printJob.payment.paymentId || printJob.payment.transactionId },
+              ]} /> : undefined}
+              action={printJob.payment.status === 'failed' && !printJob.payment.paymentId ? { label: 'Try again', onClick: () => setError(null) } : undefined}
+            />
           )}
 
           {/* What happens next.
@@ -393,7 +393,7 @@ export default function PaymentPage() {
                   </span>
                   <span>
                     Tap{' '}
-                    <span className="font-semibold text-text">Pay ₹{amount}</span> to
+                    <span className="font-semibold text-text">Pay {formatINR(amount)}</span> to
                     open the secure payment window.
                   </span>
                 </li>
@@ -449,7 +449,7 @@ export default function PaymentPage() {
       </div>
 
       {/* Bottom Action Bar */}
-      <div className="fixed bottom-0 left-0 right-0 bg-surface border-t border-border p-4 shadow-lg">
+      <div className="fixed bottom-0 left-0 right-0 bg-surface border-t border-border px-4 pt-3 pb-[max(1rem,env(safe-area-inset-bottom))] shadow-lg">
         <div className="max-w-2xl mx-auto">
           <button
             onClick={handlePayment}
@@ -477,7 +477,8 @@ export default function PaymentPage() {
               </>
             ) : (
               <>
-                Pay ₹{amount}
+                {/* After an unconfirmed payment, "Pay" would invite a second payment. */}
+                {error && printJob.payment.paymentId ? 'Check payment status' : `Pay ${formatINR(amount)}`}
                 <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <path
                     strokeLinecap="round"

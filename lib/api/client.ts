@@ -4,7 +4,7 @@
  */
 
 import { APIError, handleResponse } from './http';
-import { STORAGE_KEY, type Rates, type ServerSession } from '../jobState';
+import { parseKioskOptions, STORAGE_KEY, type KioskOptions, type ServerSession } from '../jobState';
 import { resolveSessionToken } from './sessionToken';
 
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3000/api/v1';
@@ -85,13 +85,16 @@ export async function getSession(sessionId: string): Promise<GetSessionResponse[
   return result.data;
 }
 
-// ==================== PRICING ====================
+// ==================== PRINT OPTIONS ====================
 
-/** Rates in force at a kiosk, as set from the admin dashboard. */
-export async function getKioskRates(kioskId: string): Promise<Rates> {
-  const response = await fetch(`${API_BASE_URL}/public/pricing?kioskId=${encodeURIComponent(kioskId)}`);
-  const result = await handleResponse<{ status: string; data: Rates }>(response);
-  return result.data;
+/**
+ * Every paper, colour and price combination a kiosk can produce right now.
+ * An unknown or inactive kiosk gets an empty list, not an error.
+ */
+export async function getKioskOptions(kioskId: string): Promise<KioskOptions> {
+  const response = await fetch(`${API_BASE_URL}/public/options?kioskId=${encodeURIComponent(kioskId)}`);
+  const result = await handleResponse<{ status: string; data: unknown }>(response);
+  return parseKioskOptions(result.data);
 }
 
 // ==================== DOCUMENT ENDPOINTS ====================
@@ -167,7 +170,8 @@ export interface PrintSettings {
   pageRange: 'all' | 'custom';
   customRange?: string;
   printSides: 'single' | 'double';
-  paperSize: 'a4' | 'letter';
+  /** Catalogue code such as A4_GLOSSY. The backend prefers this over a bare paper size. */
+  paperType: string;
   orientation: 'portrait' | 'landscape';
 }
 
