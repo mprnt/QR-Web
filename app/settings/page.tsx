@@ -5,13 +5,21 @@ import { useRouter } from 'next/navigation';
 import { usePrintJob } from '@/context/PrintJobContext';
 import { ProgressBar } from '@/components/ProgressBar';
 import { SessionTimer } from '@/components/SessionTimer';
-import { countPagesInRange } from '@/lib/jobState';
+import { ErrorCard } from '@/components/ErrorCard';
+import {
+  constrainSettings,
+  countPagesInRange,
+  findOption,
+  paperChoices,
+  type ColorMode,
+  type Settings,
+} from '@/lib/jobState';
 import { useEffect } from 'react';
 
 interface SegmentedProps<T extends string> {
   label: string;
   value: T;
-  options: { value: T; label: string }[];
+  options: { value: T; label: string; disabled?: boolean }[];
   onChange: (value: T) => void;
 }
 
@@ -29,10 +37,11 @@ function SegmentedRow<T extends string>({ label, value, options, onChange }: Seg
               type="button"
               role="radio"
               aria-checked={selected}
+              disabled={o.disabled}
               onClick={() => onChange(o.value)}
               className={`px-3 py-1.5 rounded-lg text-sm font-semibold whitespace-nowrap transition-all ${
                 selected ? 'bg-primary text-white shadow-sm' : 'text-text-muted hover:text-text'
-              }`}
+              } disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:text-text-muted`}
             >
               {o.label}
             </button>
@@ -43,12 +52,23 @@ function SegmentedRow<T extends string>({ label, value, options, onChange }: Seg
   );
 }
 
+const COLOR_LABEL: Record<ColorMode, string> = { bw: 'B&W', color: 'Colour' };
+const COLOR_SWATCH: Record<ColorMode, string> = {
+  bw: 'bg-text',
+  color: 'bg-gradient-to-br from-amber-500 via-red-500 to-primary',
+};
+
 export default function SettingsPage() {
   const router = useRouter();
-  const { printJob, updateSettings, hydrated } = usePrintJob();
-  const { settings, document, pricing, rates } = printJob;
+  const { printJob, updateSettings, hydrated, optionsStatus, reloadPrintOptions } = usePrintJob();
+  const { settings, document, pricing, printOptions } = printJob;
 
   const hasDocument = !!printJob.document.documentId;
+  const options = printOptions?.options ?? [];
+  const papers = paperChoices(options);
+  // The option the customer has picked. Null while nothing is chosen or the kiosk does not offer it.
+  const selected = findOption(printOptions, settings.paperType, settings.colorMode);
+  const colorModesForPaper = papers.find((p) => p.paperType === settings.paperType)?.colorModes ?? [];
 
   // A custom range must name at least one real page, or it would print nothing
   // (or silently everything). Pages past the end are ignored, and we say so.
@@ -56,7 +76,7 @@ export default function SettingsPage() {
   const typed = (settings.customRange ?? '').trim();
   const validPages = custom && typed ? countPagesInRange(typed, document.pages) : 0;
   const rangeInvalid = custom && validPages === 0;
-  const minChargeApplies = !!printJob.rates && !rangeInvalid && pricing.total > pricing.totalPages * pricing.basePrice + 0.001;
+  const minChargeApplies = !!selected && !rangeInvalid && pricing.total > pricing.totalPages * pricing.basePrice + 0.001;
   const rangeHint = !custom
     ? null
     : !typed
@@ -73,14 +93,34 @@ export default function SettingsPage() {
     }
   }, [hydrated, hasDocument, router]);
 
+  // Keep the choice inside what the kiosk offers: a paper it no longer prints,
+  // copies above its limit, or double-sided it cannot do are corrected here.
+  useEffect(() => {
+    if (!hydrated || !printOptions) return;
+    const patch = constrainSettings(settings, printOptions.options);
+    if (Object.keys(patch).length > 0) updateSettings(patch);
+  }, [hydrated, printOptions, settings, updateSettings]);
+
   if (!hasDocument) {
     return null;
   }
 
-  const colorOptions = [
-    { value: 'bw' as const, label: 'B&W', price: rates ? `${formatINR(rates.bwPerPage)} / page` : '…', swatch: 'bg-text' },
-    { value: 'color' as const, label: 'Colour', price: rates ? `${formatINR(rates.colorPerPage)} / page` : '…', swatch: 'bg-gradient-to-br from-amber-500 via-red-500 to-primary' },
-  ];
+  // Change paper and/or colour together, then bring copies and sides in line with the new option.
+  const applyChoice = (patch: Partial<Settings>) => {
+    updateSettings({ ...patch, ...constrainSettings({ ...settings, ...patch }, options) });
+  };
+
+  const choosePaper = (paperType: string) => {
+    const paper = papers.find((p) => p.paperType === paperType);
+    if (!paper) return;
+    const colorMode = paper.colorModes.includes(settings.colorMode) ? settings.colorMode : paper.colorModes[0];
+    applyChoice({ paperType, colorMode });
+  };
+
+  const maxCopies = selected?.maxCopies ?? 1;
+  const doubleSidedAllowed = !!selected?.doubleSided;
+
+  const printsAvailable = !!printOptions && options.length > 0;
 
   return (
     <div className="min-h-screen bg-surface flex flex-col">
@@ -110,122 +150,178 @@ export default function SettingsPage() {
       {/* Settings */}
       <div className="flex-1 px-4 py-5 overflow-y-auto pb-52">
         <div className="max-w-2xl mx-auto animate-on-scroll">
-          {/* Colour mode */}
-          <div role="radiogroup" aria-label="Colour mode" className="grid grid-cols-2 gap-3 mb-3">
-            {colorOptions.map((o) => {
-              const selected = settings.colorMode === o.value;
-              return (
-                <button
-                  key={o.value}
-                  type="button"
-                  role="radio"
-                  aria-checked={selected}
-                  onClick={() => updateSettings({ colorMode: o.value })}
-                  className={`flex items-center gap-2.5 rounded-2xl p-3 min-[360px]:gap-3 min-[360px]:p-4 text-left transition-all ${
-                    selected ? 'border-2 border-primary bg-primary/10' : 'border border-border hover:border-primary/40'
-                  }`}
-                >
-                  <span className={`w-6 h-6 rounded-full flex-shrink-0 ${o.swatch}`} />
-                  <span>
-                    <span className="block font-bold text-text leading-tight">{o.label}</span>
-                    <span className="block text-sm text-text-muted">{o.price}</span>
-                  </span>
-                </button>
-              );
-            })}
-          </div>
+          {!printOptions && optionsStatus !== 'error' && (
+            <p role="status" className="py-6 text-center text-sm text-text-muted">Loading print options…</p>
+          )}
 
-          <div className="divide-y divide-border/60">
-            {/* Copies */}
-            <div className="flex items-center justify-between gap-3 py-2.5">
-              <span className="text-sm text-text-muted">Copies</span>
-              <div className="flex items-center gap-3">
-                <button
-                  type="button"
-                  aria-label="Fewer copies"
-                  onClick={() => updateSettings({ copies: Math.max(1, settings.copies - 1) })}
-                  disabled={settings.copies <= 1}
-                  className="w-9 h-9 rounded-lg border border-border text-lg font-bold text-text flex items-center justify-center hover:border-primary disabled:opacity-30"
-                >
-                  −
-                </button>
-                <span className="w-6 text-center text-lg font-bold text-text" aria-live="polite">
-                  {settings.copies}
-                </span>
-                <button
-                  type="button"
-                  aria-label="More copies"
-                  onClick={() => updateSettings({ copies: Math.min(10, settings.copies + 1) })}
-                  disabled={settings.copies >= 10}
-                  className="w-9 h-9 rounded-lg border border-border text-lg font-bold text-text flex items-center justify-center hover:border-primary disabled:opacity-30"
-                >
-                  +
-                </button>
+          {!printOptions && optionsStatus === 'error' && (
+            <ErrorCard
+              title="Could not load print options"
+              message="Check your connection, then try again."
+              action={{ label: 'Try again', onClick: reloadPrintOptions }}
+            />
+          )}
+
+          {printOptions && options.length === 0 && (
+            <ErrorCard
+              tone="warning"
+              title="No options available at this kiosk right now"
+              message="No paper or colour option can be printed here at the moment. Try another kiosk, or come back later."
+            />
+          )}
+
+          {printsAvailable && (
+            <>
+              {/* Paper type */}
+              <div role="radiogroup" aria-label="Paper type" className="grid grid-cols-1 min-[360px]:grid-cols-2 gap-3 mb-3">
+                {papers.map((paper) => {
+                  const chosen = paper.paperType === settings.paperType;
+                  return (
+                    <button
+                      key={paper.paperType}
+                      type="button"
+                      role="radio"
+                      aria-checked={chosen}
+                      onClick={() => choosePaper(paper.paperType)}
+                      className={`rounded-2xl p-3 min-[360px]:p-4 text-left transition-all ${
+                        chosen ? 'border-2 border-primary bg-primary/10' : 'border border-border hover:border-primary/40'
+                      }`}
+                    >
+                      <span className="block font-bold text-text leading-tight">{paper.label}</span>
+                      <span className="block text-sm text-text-muted">
+                        {[paper.paperSize, paper.finish].filter(Boolean).join(' · ')}
+                      </span>
+                      <span className="block text-sm text-text-muted">from {formatINR(paper.minPricePerPage)} / page</span>
+                    </button>
+                  );
+                })}
               </div>
-            </div>
 
-            {/* Page range */}
-            <div>
-              <SegmentedRow
-                label="Page range"
-                value={settings.pageRange}
-                options={[
-                  { value: 'all', label: `All (${document.pages})` },
-                  { value: 'custom', label: 'Custom' },
-                ]}
-                onChange={(pageRange) => updateSettings({ pageRange })}
-              />
-              {settings.pageRange === 'custom' && (
-                <div className="pb-3">
-                  <input
-                    type="text"
-                    inputMode="numeric"
-                    value={settings.customRange ?? ''}
-                    onChange={(e) => updateSettings({ customRange: e.target.value })}
-                    placeholder={`e.g. 1-3, 5 (of ${document.pages})`}
-                    aria-label="Pages to print"
-                    aria-invalid={rangeInvalid}
-                    className={`w-full px-4 py-3 rounded-xl bg-surface-secondary border text-text placeholder-text-muted focus:outline-none focus:ring-2 focus:ring-primary/50 ${
-                      rangeInvalid && typed ? 'border-error' : 'border-border'
-                    }`}
+              {/* Colour mode: only the modes this paper can be printed in */}
+              <div role="radiogroup" aria-label="Colour mode" className="grid grid-cols-2 gap-3 mb-3">
+                {(['bw', 'color'] as const)
+                  .filter((mode) => colorModesForPaper.includes(mode))
+                  .map((mode) => {
+                    const option = findOption(printOptions, settings.paperType, mode);
+                    const isSelected = settings.colorMode === mode;
+                    return (
+                      <button
+                        key={mode}
+                        type="button"
+                        role="radio"
+                        aria-checked={isSelected}
+                        onClick={() => applyChoice({ colorMode: mode })}
+                        className={`flex items-center gap-2.5 rounded-2xl p-3 min-[360px]:gap-3 min-[360px]:p-4 text-left transition-all ${
+                          isSelected ? 'border-2 border-primary bg-primary/10' : 'border border-border hover:border-primary/40'
+                        }`}
+                      >
+                        <span className={`w-6 h-6 rounded-full flex-shrink-0 ${COLOR_SWATCH[mode]}`} />
+                        <span>
+                          <span className="block font-bold text-text leading-tight">{COLOR_LABEL[mode]}</span>
+                          <span className="block text-sm text-text-muted">
+                            {option ? `${formatINR(option.pricePerPage)} / page` : '…'}
+                          </span>
+                        </span>
+                      </button>
+                    );
+                  })}
+              </div>
+
+              <p className="text-xs text-text-muted mb-2">
+                Minimum charge per job: {formatINR(printOptions.minCharge)}
+              </p>
+
+              <div className="divide-y divide-border/60">
+                {/* Copies */}
+                <div className="flex items-center justify-between gap-3 py-2.5">
+                  <span className="text-sm text-text-muted">
+                    Copies
+                    {selected && <span className="block text-xs">Up to {maxCopies} on this paper</span>}
+                  </span>
+                  <div className="flex items-center gap-3">
+                    <button
+                      type="button"
+                      aria-label="Fewer copies"
+                      onClick={() => updateSettings({ copies: Math.max(1, settings.copies - 1) })}
+                      disabled={settings.copies <= 1}
+                      className="w-9 h-9 rounded-lg border border-border text-lg font-bold text-text flex items-center justify-center hover:border-primary disabled:opacity-30"
+                    >
+                      −
+                    </button>
+                    <span className="w-6 text-center text-lg font-bold text-text" aria-live="polite">
+                      {settings.copies}
+                    </span>
+                    <button
+                      type="button"
+                      aria-label="More copies"
+                      onClick={() => updateSettings({ copies: Math.min(maxCopies, settings.copies + 1) })}
+                      disabled={!selected || settings.copies >= maxCopies}
+                      className="w-9 h-9 rounded-lg border border-border text-lg font-bold text-text flex items-center justify-center hover:border-primary disabled:opacity-30"
+                    >
+                      +
+                    </button>
+                  </div>
+                </div>
+
+                {/* Page range */}
+                <div>
+                  <SegmentedRow
+                    label="Page range"
+                    value={settings.pageRange}
+                    options={[
+                      { value: 'all', label: `All (${document.pages})` },
+                      { value: 'custom', label: 'Custom' },
+                    ]}
+                    onChange={(pageRange) => updateSettings({ pageRange })}
                   />
-                  {rangeHint && (
-                    <p className={`mt-1.5 text-xs ${rangeInvalid && typed ? 'text-error' : 'text-text-muted'}`}>{rangeHint}</p>
+                  {settings.pageRange === 'custom' && (
+                    <div className="pb-3">
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        value={settings.customRange ?? ''}
+                        onChange={(e) => updateSettings({ customRange: e.target.value })}
+                        placeholder={`e.g. 1-3, 5 (of ${document.pages})`}
+                        aria-label="Pages to print"
+                        aria-invalid={rangeInvalid}
+                        className={`w-full px-4 py-3 rounded-xl bg-surface-secondary border text-text placeholder-text-muted focus:outline-none focus:ring-2 focus:ring-primary/50 ${
+                          rangeInvalid && typed ? 'border-error' : 'border-border'
+                        }`}
+                      />
+                      {rangeHint && (
+                        <p className={`mt-1.5 text-xs ${rangeInvalid && typed ? 'text-error' : 'text-text-muted'}`}>{rangeHint}</p>
+                      )}
+                    </div>
                   )}
                 </div>
-              )}
-            </div>
 
-            <SegmentedRow
-              label="Paper size"
-              value={settings.paperSize}
-              options={[
-                { value: 'a4', label: 'A4' },
-                { value: 'letter', label: 'Letter' },
-              ]}
-              onChange={(paperSize) => updateSettings({ paperSize })}
-            />
+                <SegmentedRow
+                  label="Orientation"
+                  value={settings.orientation}
+                  options={[
+                    { value: 'portrait', label: 'Portrait' },
+                    { value: 'landscape', label: 'Landscape' },
+                  ]}
+                  onChange={(orientation) => updateSettings({ orientation })}
+                />
 
-            <SegmentedRow
-              label="Orientation"
-              value={settings.orientation}
-              options={[
-                { value: 'portrait', label: 'Portrait' },
-                { value: 'landscape', label: 'Landscape' },
-              ]}
-              onChange={(orientation) => updateSettings({ orientation })}
-            />
-
-            <SegmentedRow
-              label="Sides"
-              value={settings.printSides}
-              options={[
-                { value: 'single', label: 'Single' },
-                { value: 'double', label: 'Double' },
-              ]}
-              onChange={(printSides) => updateSettings({ printSides })}
-            />
-          </div>
+                <div>
+                  <SegmentedRow
+                    label="Sides"
+                    value={settings.printSides}
+                    options={[
+                      { value: 'single', label: 'Single' },
+                      { value: 'double', label: 'Double', disabled: !doubleSidedAllowed },
+                    ]}
+                    onChange={(printSides) => updateSettings({ printSides })}
+                  />
+                  {selected && !doubleSidedAllowed && (
+                    <p className="pb-3 text-xs text-text-muted">Double-sided is not available on this paper at this kiosk.</p>
+                  )}
+                </div>
+              </div>
+            </>
+          )}
         </div>
       </div>
 
@@ -236,17 +332,23 @@ export default function SettingsPage() {
             <div>
               <div className="text-sm text-text-muted">Estimated cost</div>
               <div className="text-sm text-text-muted">
-                {rangeInvalid ? 'Choose pages to see the cost' : <>{pluralize(pricing.totalPages, 'page')}{rates && ` · ${formatINR(pricing.basePrice)}/page`}</>}
+                {rangeInvalid
+                  ? 'Choose pages to see the cost'
+                  : !selected
+                    ? 'Choose a paper to see the cost'
+                    : <>{pluralize(pricing.totalPages, 'page')} · {formatINR(pricing.basePrice)}/page</>}
               </div>
               <div className="text-xs text-text-muted">
-                {minChargeApplies && rates ? `Minimum charge ${formatINR(rates.minCharge)} applies` : null}
+                {minChargeApplies && printOptions ? `Minimum charge ${formatINR(printOptions.minCharge)} applies` : null}
               </div>
             </div>
-            <div className="text-2xl min-[360px]:text-3xl font-black text-primary">{rates && !rangeInvalid ? formatINR(pricing.total) : '—'}</div>
+            <div className="text-2xl min-[360px]:text-3xl font-black text-primary">
+              {selected && !rangeInvalid ? formatINR(pricing.total) : '—'}
+            </div>
           </div>
           <button
             onClick={() => router.push('/review')}
-            disabled={rangeInvalid}
+            disabled={rangeInvalid || !selected}
             className="w-full py-4 disabled:opacity-50 disabled:cursor-not-allowed bg-primary hover:bg-primary-dark text-white rounded-xl font-semibold transition-all flex items-center justify-center gap-2 shadow-lg shadow-primary/20 active:scale-[0.98]"
           >
             Continue to Review

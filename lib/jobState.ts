@@ -15,13 +15,16 @@ export interface Document {
   processed?: boolean;
 }
 
+export type ColorMode = 'bw' | 'color';
+
 export interface Settings {
-  colorMode: 'bw' | 'color';
+  colorMode: ColorMode;
   pageRange: 'all' | 'custom';
   customRange?: string;
   copies: number;
   orientation: 'portrait' | 'landscape';
-  paperSize: 'a4' | 'letter';
+  /** Catalogue code such as A4_GLOSSY, chosen from the kiosk's options. Empty until chosen. */
+  paperType: string;
   printSides: 'single' | 'double';
 }
 
@@ -33,13 +36,26 @@ export interface Pricing {
 }
 
 /**
- * Per-page rates for the kiosk, as published from the admin dashboard
- * (GET /public/pricing). Null until they arrive: the app never assumes a price.
+ * One combination the kiosk can actually print, with its price, from
+ * GET /public/options. The backend is the only source: nothing here is assumed.
  */
-export interface Rates {
-  bwPerPage: number;
-  colorPerPage: number;
+export interface KioskOption {
+  paperType: string;
+  label: string;
+  paperSize: string;
+  finish: string;
+  colorMode: ColorMode;
+  pricePerPage: number;
+  doubleSided: boolean;
+  maxCopies: number;
+}
+
+/** What GET /public/options returns for a kiosk. An empty list means nothing can be printed there. */
+export interface KioskOptions {
+  kioskId: string;
+  currency: string;
   minCharge: number;
+  options: KioskOption[];
 }
 
 /** The price the backend computed for the print job. This is what gets charged. */
@@ -74,7 +90,8 @@ export interface PrintJob {
   document: Document;
   settings: Settings;
   pricing: Pricing;
-  rates: Rates | null;
+  /** The kiosk's print options as last fetched. Null until they arrive: the app never assumes a price. */
+  printOptions: KioskOptions | null;
   payment: Payment;
   status: 'draft' | 'pending' | 'processing' | 'complete' | 'error';
   createdAt: number;
@@ -106,7 +123,7 @@ export const defaultPrintJob: PrintJob = {
     pageRange: 'all',
     copies: 1,
     orientation: 'portrait',
-    paperSize: 'a4',
+    paperType: '',
     printSides: 'single',
   },
   pricing: {
@@ -114,7 +131,7 @@ export const defaultPrintJob: PrintJob = {
     totalPages: 0,
     total: 0,
   },
-  rates: null,
+  printOptions: null,
   payment: {
     status: 'pending',
   },
@@ -138,11 +155,25 @@ export function countPagesInRange(range: string, maxPage: number): number {
 }
 
 /**
- * Mirrors the backend's pricingService.calculatePrice. Without rates the page
- * count is still known, but the amounts are 0 and must not be shown.
+ * The kiosk option the settings name, or undefined when the kiosk does not offer
+ * that paper in that colour mode (or the options have not arrived).
  */
-export function getPricing(settings: Settings, document: Document, rates: Rates | null): Pricing {
-  const pricePerPage = !rates ? 0 : settings.colorMode === 'color' ? rates.colorPerPage : rates.bwPerPage;
+export function findOption(
+  printOptions: KioskOptions | null,
+  paperType: string,
+  colorMode: ColorMode
+): KioskOption | undefined {
+  return printOptions?.options.find((o) => o.paperType === paperType && o.colorMode === colorMode);
+}
+
+/**
+ * Mirrors the backend's pricingService.calculatePrice, using the kiosk option's
+ * price. Without a matching option there is no price, only the page count, and
+ * the amounts are 0 and must not be shown.
+ */
+export function getPricing(settings: Settings, document: Document, printOptions: KioskOptions | null): Pricing {
+  const option = findOption(printOptions, settings.paperType, settings.colorMode);
+  const pricePerPage = option?.pricePerPage ?? 0;
   let totalPages = document.pages;
 
   if (settings.pageRange === 'custom' && settings.customRange) {
@@ -158,7 +189,97 @@ export function getPricing(settings: Settings, document: Document, rates: Rates 
   return {
     basePrice: pricePerPage,
     totalPages: chargedPages,
-    total: Number(Math.max(chargedPages * pricePerPage, rates?.minCharge ?? 0).toFixed(2)),
+    total: option ? Number(Math.max(chargedPages * pricePerPage, printOptions?.minCharge ?? 0).toFixed(2)) : 0,
+  };
+}
+
+/**
+ * The option to use for a paper and colour mode. If the kiosk no longer offers
+ * that exact combination, keep the paper when it can still be printed in some
+ * colour mode, otherwise fall back to the first option the kiosk lists.
+ */
+export function pickOption(options: KioskOption[], paperType: string, colorMode: ColorMode): KioskOption | undefined {
+  return (
+    options.find((o) => o.paperType === paperType && o.colorMode === colorMode) ??
+    options.find((o) => o.paperType === paperType) ??
+    options[0]
+  );
+}
+
+/**
+ * The settings changes needed to keep a choice within what the kiosk offers:
+ * the paper and colour mode must be an available option, copies cannot exceed
+ * its maxCopies, and double-sided is dropped when it is not offered. Returns
+ * only the fields that change; an empty object means the settings are already valid.
+ */
+export function constrainSettings(
+  settings: Pick<Settings, 'paperType' | 'colorMode' | 'copies' | 'printSides'>,
+  options: KioskOption[]
+): Partial<Settings> {
+  if (options.length === 0) return {};
+  const option = pickOption(options, settings.paperType, settings.colorMode);
+  if (!option) return {};
+
+  const patch: Partial<Settings> = {};
+  if (option.paperType !== settings.paperType) patch.paperType = option.paperType;
+  if (option.colorMode !== settings.colorMode) patch.colorMode = option.colorMode;
+  if (settings.copies > option.maxCopies) patch.copies = option.maxCopies;
+  if (settings.printSides === 'double' && !option.doubleSided) patch.printSides = 'single';
+  return patch;
+}
+
+/** One paper the kiosk can print, with the colour modes it offers and its lowest price. */
+export interface PaperChoice {
+  paperType: string;
+  label: string;
+  paperSize: string;
+  finish: string;
+  colorModes: ColorMode[];
+  minPricePerPage: number;
+}
+
+/** Group the kiosk's options by paper, keeping the order the backend lists them in. */
+export function paperChoices(options: KioskOption[]): PaperChoice[] {
+  const byPaper = new Map<string, PaperChoice>();
+  for (const o of options) {
+    const existing = byPaper.get(o.paperType);
+    if (existing) {
+      existing.colorModes.push(o.colorMode);
+      existing.minPricePerPage = Math.min(existing.minPricePerPage, o.pricePerPage);
+      continue;
+    }
+    byPaper.set(o.paperType, {
+      paperType: o.paperType,
+      label: o.label,
+      paperSize: o.paperSize,
+      finish: o.finish,
+      colorModes: [o.colorMode],
+      minPricePerPage: o.pricePerPage,
+    });
+  }
+  return Array.from(byPaper.values());
+}
+
+/** Checks the shape of GET /public/options `data`. Throws rather than guess at a broken response. */
+export function parseKioskOptions(data: unknown): KioskOptions {
+  const raw = data as Partial<KioskOptions> | null;
+  if (!raw || typeof raw !== 'object' || !Array.isArray(raw.options) || typeof raw.minCharge !== 'number') {
+    throw new Error('Print options response was not in the expected shape');
+  }
+  return {
+    kioskId: String(raw.kioskId ?? ''),
+    currency: raw.currency ?? 'INR',
+    minCharge: raw.minCharge,
+    options: raw.options.map((o) => ({
+      paperType: String(o.paperType),
+      label: String(o.label),
+      paperSize: String(o.paperSize),
+      finish: String(o.finish ?? ''),
+      colorMode: o.colorMode === 'color' ? 'color' : 'bw',
+      pricePerPage: Number(o.pricePerPage),
+      doubleSided: o.doubleSided === true,
+      maxCopies: Math.max(1, Math.floor(Number(o.maxCopies)) || 1),
+    })),
   };
 }
 
@@ -182,7 +303,7 @@ export function applySettings(prev: PrintJob, patch: Partial<Settings>): PrintJo
   return {
     ...prev,
     settings,
-    pricing: getPricing(settings, prev.document, prev.rates),
+    pricing: getPricing(settings, prev.document, prev.printOptions),
     jobPricing: undefined,
     jobStale: prev.printJobId ? true : undefined,
     payment: clearOrder(prev.payment),
@@ -199,7 +320,7 @@ export function applyDocument(prev: PrintJob, patch: Partial<Document>): PrintJo
   return {
     ...prev,
     document,
-    pricing: getPricing(prev.settings, document, prev.rates),
+    pricing: getPricing(prev.settings, document, prev.printOptions),
     printJobId: undefined,
     jobPricing: undefined,
     jobStale: undefined,
@@ -244,7 +365,7 @@ export function fromStored(raw: string | null): PrintJob | null {
       document: { ...defaultPrintJob.document, ...stored.document, file: null },
       settings: { ...defaultPrintJob.settings, ...stored.settings },
       pricing: { ...defaultPrintJob.pricing, ...stored.pricing },
-      rates: stored.rates ?? null,
+      printOptions: stored.printOptions ?? null,
       payment: { ...defaultPrintJob.payment, ...stored.payment },
     } as PrintJob;
   } catch {

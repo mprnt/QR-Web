@@ -15,7 +15,7 @@ import {
   uploadDocument,
 } from '@/lib/api/client';
 import { ErrorCard } from '@/components/ErrorCard';
-import { needsJobSync, type JobPricing } from '@/lib/jobState';
+import { findOption, needsJobSync, type JobPricing } from '@/lib/jobState';
 
 function toJobPricing(pricing: { pricePerPage: number; totalPages: number; totalAmount: number }): JobPricing {
   return {
@@ -61,11 +61,12 @@ export default function ReviewPage() {
       pageRange: printJob.settings.pageRange,
       customRange: printJob.settings.pageRange === 'custom' ? printJob.settings.customRange : undefined,
       printSides: printJob.settings.printSides,
-      paperSize: printJob.settings.paperSize,
+      paperType: printJob.settings.paperType,
       orientation: printJob.settings.orientation,
     };
 
     try {
+      if (!printJob.settings.paperType) throw new Error('Choose a paper on the settings page first.');
       const sessionId = printJob.backendSessionId;
       if (!sessionId) throw new Error('Your session has ended. Please scan the kiosk QR code again.');
 
@@ -120,6 +121,8 @@ export default function ReviewPage() {
   }
 
   const jobPricing = needsJobSync(printJob) ? undefined : printJob.jobPricing;
+  const paperOption = findOption(printJob.printOptions, printJob.settings.paperType, printJob.settings.colorMode);
+  const paperLabel = paperOption ? [paperOption.label, paperOption.paperSize].filter(Boolean).join(' · ') : '—';
 
   const settingsDisplay = [
     { label: 'Color Mode', value: printJob.settings.colorMode === 'bw' ? 'Black & White' : 'Color' },
@@ -131,7 +134,7 @@ export default function ReviewPage() {
           ? printJob.settings.customRange
           : `All (${printJob.document.pages})`,
     },
-    { label: 'Paper Size', value: printJob.settings.paperSize.toUpperCase() },
+    { label: 'Paper', value: paperLabel },
     { label: 'Orientation', value: printJob.settings.orientation.charAt(0).toUpperCase() + printJob.settings.orientation.slice(1) },
     { label: 'Print Sides', value: printJob.settings.printSides === 'single' ? 'Single-Sided' : 'Double-Sided' },
   ];
@@ -218,7 +221,7 @@ export default function ReviewPage() {
             <div className="space-y-3">
               <div className="flex items-center justify-between py-2">
                 <span className="text-text-muted">Base Price per Page</span>
-                <span className="font-semibold text-text">{jobPricing ? formatINR(jobPricing.pricePerPage) : printJob.rates ? formatINR(printJob.pricing.basePrice) : '…'}</span>
+                <span className="font-semibold text-text">{jobPricing ? formatINR(jobPricing.pricePerPage) : printJob.printOptions ? formatINR(printJob.pricing.basePrice) : '…'}</span>
               </div>
               <div className="flex items-center justify-between py-2">
                 <span className="text-text-muted">Total Pages</span>
@@ -244,7 +247,7 @@ export default function ReviewPage() {
                         {isSyncing ? 'Confirming final price…' : 'Final price not confirmed yet'}
                       </span>
                     </span>
-                    <span className="text-2xl font-bold text-text-muted">{printJob.rates ? formatINR(printJob.pricing.total) : '…'}</span>
+                    <span className="text-2xl font-bold text-text-muted">{printJob.printOptions ? formatINR(printJob.pricing.total) : '…'}</span>
                   </>
                 )}
               </div>
