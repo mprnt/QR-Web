@@ -397,4 +397,89 @@ export async function listKiosks(): Promise<Kiosk[]> {
   return result.data.kiosks;
 }
 
+// ==================== MULTI-FILE PRINT ====================
+// Several files per session, merged into one PDF before printing. See
+// mprnt-backend docs/MULTI_FILE_PRINT_SPEC.md.
+
+export interface SourceFile {
+  id: string;
+  position: number;
+  filename: string;
+  fileType: string;
+  sizeBytes: number;
+  pageCount: number;
+}
+
+export interface SourceUploadResult {
+  filename: string;
+  ok: boolean;
+  file?: SourceFile;
+  error?: { code: string; message: string };
+}
+
+export interface SourceUploadResponse {
+  results: SourceUploadResult[];
+  files: SourceFile[];
+}
+
+export interface SourcePreviewPage {
+  pageNumber: number;
+  filename: string;
+  pageInFile: number;
+  /** PNG as a data URL. */
+  thumbnail: string;
+}
+
+/** Adds files to the session. Each file's result is reported, so a bad file can be named. */
+export async function uploadSources(sessionId: string, files: File[]): Promise<SourceUploadResponse> {
+  const formData = new FormData();
+  for (const file of files) formData.append('documents', file);
+  const response = await fetch(`${API_BASE_URL}/sessions/${sessionId}/sources`, {
+    method: 'POST',
+    headers: authHeaders(),
+    body: formData,
+  });
+  const result = await handleResponse<{ data: SourceUploadResponse }>(response);
+  return result.data;
+}
+
+export async function listSources(sessionId: string): Promise<SourceFile[]> {
+  const response = await fetch(`${API_BASE_URL}/sessions/${sessionId}/sources`, {
+    headers: authHeaders(),
+  });
+  const result = await handleResponse<{ data: { files: SourceFile[] } }>(response);
+  return result.data.files;
+}
+
+/** Sets the print order. Pass every file id, in the order they should print. */
+export async function reorderSources(sessionId: string, sourceIds: string[]): Promise<SourceFile[]> {
+  const response = await fetch(`${API_BASE_URL}/sessions/${sessionId}/sources/order`, {
+    method: 'PUT',
+    headers: authHeaders(JSON_HEADERS),
+    body: JSON.stringify({ sourceIds }),
+  });
+  const result = await handleResponse<{ data: { files: SourceFile[] } }>(response);
+  return result.data.files;
+}
+
+export async function removeSource(sessionId: string, sourceId: string): Promise<SourceFile[]> {
+  const response = await fetch(`${API_BASE_URL}/sessions/${sessionId}/sources/${sourceId}`, {
+    method: 'DELETE',
+    headers: authHeaders(),
+  });
+  const result = await handleResponse<{ data: { files: SourceFile[] } }>(response);
+  return result.data.files;
+}
+
+/** The merged PDF as one thumbnail per page, labelled with its file. */
+export async function getSourcePreview(
+  sessionId: string
+): Promise<{ pageCount: number; pages: SourcePreviewPage[] }> {
+  const response = await fetch(`${API_BASE_URL}/sessions/${sessionId}/sources/preview`, {
+    headers: authHeaders(),
+  });
+  const result = await handleResponse<{ data: { pageCount: number; pages: SourcePreviewPage[] } }>(response);
+  return result.data;
+}
+
 export { APIError };
