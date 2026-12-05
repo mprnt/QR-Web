@@ -494,10 +494,16 @@ export async function removeSource(sessionId: string, sourceId: string): Promise
 }
 
 /** The merged PDF as one thumbnail per page, labelled with its file. */
+/**
+ * The merged pages. With `thumbnails` false only the page list comes back (no images),
+ * which is fast, so the screen can show its layout before the pictures are ready.
+ */
 export async function getSourcePreview(
-  sessionId: string
+  sessionId: string,
+  options: { thumbnails?: boolean } = {}
 ): Promise<{ pageCount: number; pages: SourcePreviewPage[] }> {
-  const response = await fetch(`${API_BASE_URL}/sessions/${sessionId}/sources/preview`, {
+  const query = options.thumbnails === false ? '?thumbnails=0' : '';
+  const response = await fetch(`${API_BASE_URL}/sessions/${sessionId}/sources/preview${query}`, {
     headers: authHeaders(),
   });
   const result = await handleResponse<{ data: { pageCount: number; pages: SourcePreviewPage[] } }>(response);

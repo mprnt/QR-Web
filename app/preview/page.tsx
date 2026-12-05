@@ -121,15 +121,25 @@ export default function PreviewPage() {
 
   useEffect(() => {
     if (!hydrated || !sessionId) return;
-    getSourcePreview(sessionId)
-      .then(({ pageCount, pages: loaded }) => {
-        setPages(loaded);
+    let cancelled = false;
+    // The page list comes first, so every page slot shows at once. Pictures follow.
+    getSourcePreview(sessionId, { thumbnails: false })
+      .then(({ pageCount, pages: listed }) => {
+        if (cancelled) return;
+        setPages(listed);
         updateDocument({ pages: Math.max(1, pageCount) });
+        return getSourcePreview(sessionId).then(({ pages: withImages }) => {
+          if (!cancelled) setPages(withImages);
+        });
       })
       .catch((err) => {
+        if (cancelled) return;
         setError(err instanceof Error ? err.message : 'Preview is not available right now.');
         setPages([]);
       });
+    return () => {
+      cancelled = true;
+    };
   }, [hydrated, sessionId, updateDocument]);
 
   return (
@@ -174,12 +184,25 @@ export default function PreviewPage() {
             <ol className="grid grid-cols-2 gap-4">
               {pages.map((page) => (
                 <li key={page.pageNumber} className="bg-white rounded-xl border border-border shadow-sm overflow-hidden">
-                  <img
-                    src={page.thumbnail}
-                    style={{ animation: 'mprntFadeIn 400ms ease-out both' }}
-                    alt={`Page ${page.pageNumber}: ${page.filename}, page ${page.pageInFile}`}
-                    className="w-full h-auto bg-white"
-                  />
+                  {page.thumbnail ? (
+                    <img
+                      src={page.thumbnail}
+                      style={{ animation: 'mprntFadeIn 400ms ease-out both' }}
+                      alt={`Page ${page.pageNumber}: ${page.filename}, page ${page.pageInFile}`}
+                      className="w-full h-auto bg-white"
+                    />
+                  ) : (
+                    <div
+                      role="img"
+                      aria-label={`Page ${page.pageNumber}: ${page.filename}, page ${page.pageInFile}, loading`}
+                      className="aspect-[1/1.41] w-full"
+                      style={{
+                        background: 'linear-gradient(90deg, #f1f1ee 25%, #e6e6e1 37%, #f1f1ee 63%)',
+                        backgroundSize: '400% 100%',
+                        animation: 'mprntShimmer 1.4s ease-in-out infinite',
+                      }}
+                    />
+                  )}
                   <div className="p-2 text-xs text-text-muted">
                     <p className="font-semibold text-text">Page {page.pageNumber}</p>
                     <p className="break-all">
