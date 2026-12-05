@@ -39,9 +39,7 @@ const OFFERS: KioskOffers = { minCharge: 0, options: [offer('bw', 2), offer('col
 const order = { keyId: 'rzp_test_x', orderId: 'order_1', amount: 20, currency: 'INR' };
 
 /** Options as GET /public/options returns them, for a kiosk that prints one paper in both colour modes. */
-const kioskOptions: KioskOptions = {
-  kioskId: 'KIOSK007',
-  currency: 'INR',
+const kioskOptions: KioskOffers = {
   minCharge: 0,
   options: [
     { paperType: 'A4_PLAIN', label: 'A4 Plain', paperSize: 'a4', finish: 'plain', colorMode: 'bw', pricePerPage: 2, doubleSided: true, maxCopies: 10 },

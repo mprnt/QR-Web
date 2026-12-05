@@ -135,8 +135,8 @@ export default function ReviewPage() {
   }
 
   const jobPricing = needsJobSync(printJob) ? undefined : printJob.jobPricing;
-  const paperOption = findOption(printJob.printOptions, printJob.settings.paperType, printJob.settings.colorMode);
-  const paperLabel = paperOption ? [paperOption.label, paperOption.paperSize].filter(Boolean).join(' · ') : '—';
+  const paperOffer = findOffer(printJob.offers, printJob.settings.paperType, printJob.settings.colorMode);
+  const paperLabel = paperOffer ? [paperOffer.label, paperOffer.paperSize].filter(Boolean).join(' · ') : '—';
 
   const settingsDisplay = [
     { label: 'Color Mode', value: printJob.settings.colorMode === 'bw' ? 'Black & White' : 'Color' },
