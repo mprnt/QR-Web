@@ -39,10 +39,6 @@ interface PrintJobContextType {
   setBackendSession: (sessionId: string, expiresAt: string, sessionToken?: string) => void;
   setPrintJobId: (printJobId: string, pricing?: JobPricing) => void;
   setKiosk: (kioskId: string) => void;
-  /** 'loading' or 'error' while the kiosk's print options are being fetched (not saved). */
-  optionsStatus: 'idle' | 'loading' | 'ready' | 'error';
-  /** Fetch the kiosk's print options again, e.g. after a failed attempt. */
-  reloadPrintOptions: () => void;
 }
 
 const PrintJobContext = createContext<PrintJobContextType | undefined>(undefined);
@@ -99,8 +95,6 @@ function isSessionGone(err: unknown): boolean {
 export function PrintJobProvider({ children }: { children: ReactNode }) {
   const [printJob, setPrintJob] = useState<PrintJob>(defaultPrintJob);
   const [hydrated, setHydrated] = useState(false);
-  const [optionsStatus, setOptionsStatus] = useState<PrintJobContextType['optionsStatus']>('idle');
-  const [optionsAttempt, setOptionsAttempt] = useState(0);
   const hydrating = useRef(false);
 
   // Restore after a reload, then let the backend correct what it knows better
@@ -252,7 +246,7 @@ export function PrintJobProvider({ children }: { children: ReactNode }) {
     setPrintJob(prev => ({
       ...prev,
       kioskId,
-      printOptions: prev.kioskId === kioskId ? prev.printOptions : null,
+      offers: prev.kioskId === kioskId ? prev.offers : null,
     }));
   }, []);
 
@@ -272,8 +266,6 @@ export function PrintJobProvider({ children }: { children: ReactNode }) {
         setBackendSession,
         setPrintJobId,
         setKiosk,
-        optionsStatus,
-        reloadPrintOptions,
       }}
     >
       {children}
