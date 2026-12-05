@@ -6,6 +6,7 @@ import { usePrintJob } from '@/context/PrintJobContext';
 import { ProgressBar } from '@/components/ProgressBar';
 import { SessionTimer } from '@/components/SessionTimer';
 import { colorModesFor, countPagesInRange, findOffer, paperChoices } from '@/lib/jobState';
+import { LoadingScene, Shimmer } from '@/components/LoadingScene';
 import { useEffect } from 'react';
 
 /** The most copies the customer can ask for, whatever the kiosk allows. */
@@ -135,6 +136,15 @@ export default function SettingsPage() {
       {/* Settings */}
       <div className="flex-1 px-4 py-5 overflow-y-auto pb-52">
         <div className="max-w-2xl mx-auto animate-on-scroll">
+          {!offers && (
+            <LoadingScene
+              compact
+              variant="scan"
+              title="Checking what this kiosk can print"
+              messages={['Looking up the papers loaded…', 'Getting today\'s prices…']}
+            />
+          )}
+
           {kioskUnavailable && (
             <div role="alert" className="mb-4 rounded-xl border border-warning/30 bg-warning/10 p-4 text-sm text-text">
               <p className="font-semibold">This kiosk can&apos;t print right now.</p>
@@ -299,7 +309,7 @@ export default function SettingsPage() {
                       ? <>{pluralize(pricing.totalPages, 'page')} · {formatINR(pricing.basePrice)}/page</>
                       : offers
                         ? 'Choose a paper and colour'
-                        : 'Loading prices…'}
+                        : <>Loading prices <Shimmer className="h-3 w-16" /></>}
               </div>
               <div className="text-xs text-text-muted">
                 {minChargeApplies && offers ? `Minimum charge ${formatINR(offers.minCharge)} applies` : null}

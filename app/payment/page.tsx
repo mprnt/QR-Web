@@ -16,6 +16,7 @@ import {
   verifyPayment,
 } from '@/lib/api/client';
 import { chargedAmount, needsJobSync, type PaymentOrder } from '@/lib/jobState';
+import { LoadingDots, LoadingScene } from '@/components/LoadingScene';
 
 export default function PaymentPage() {
   const router = useRouter();
@@ -94,17 +95,25 @@ export default function PaymentPage() {
   if (confirming || paid) {
     return (
       <div className="min-h-screen bg-surface flex flex-col items-center justify-center p-6 text-center">
-        <svg className="animate-spin h-12 w-12 text-primary mb-6" fill="none" viewBox="0 0 24 24">
-          <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle>
-          <path
-            className="opacity-75"
-            fill="currentColor"
-            d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"
-          ></path>
-        </svg>
-        <h1 className="text-2xl font-bold text-text mb-2">
-          {paid ? 'Payment confirmed' : 'Confirming your payment…'}
-        </h1>
+        {paid ? (
+          <>
+            <style>{'@keyframes mprntRise { from { opacity: 0; transform: scale(0.8); } to { opacity: 1; transform: scale(1); } }'}</style>
+            <div className="mb-6 flex h-16 w-16 items-center justify-center rounded-full bg-primary/10 text-primary" style={{ animation: 'mprntRise 500ms ease-out both' }}>
+              <svg className="h-9 w-9" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M5 13l4 4L19 7" />
+              </svg>
+            </div>
+            <h1 className="text-2xl font-bold text-text mb-2">Payment confirmed</h1>
+          </>
+        ) : (
+          <div className="mb-2">
+            <LoadingScene
+              variant="ring"
+              title="Confirming your payment"
+              messages={['Checking with the bank…', 'Sending your document to the printer next…']}
+            />
+          </div>
+        )}
         <p className="text-text-muted text-sm max-w-xs">
           Please don&apos;t close this page or pay again. We&apos;re sending your document to the printer.
         </p>
@@ -473,7 +482,7 @@ export default function PaymentPage() {
                     d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"
                   ></path>
                 </svg>
-                Opening payment…
+                Opening payment <LoadingDots />
               </>
             ) : (
               <>

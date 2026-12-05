@@ -16,6 +16,7 @@ import {
 } from '@/lib/api/client';
 import { ErrorCard } from '@/components/ErrorCard';
 import { findOffer, needsJobSync, type JobPricing } from '@/lib/jobState';
+import { LoadingDots, Shimmer } from '@/components/LoadingScene';
 
 function toJobPricing(pricing: { pricePerPage: number; totalPages: number; totalAmount: number }): JobPricing {
   return {
@@ -258,10 +259,16 @@ export default function ReviewPage() {
                     <span className="text-lg font-bold text-text">
                       Estimated Cost
                       <span className="block text-xs font-normal text-text-muted">
-                        {isSyncing ? 'Confirming final price…' : 'Final price not confirmed yet'}
+                        {isSyncing ? (
+                          <span className="inline-flex items-center gap-2">Confirming final price <LoadingDots /></span>
+                        ) : (
+                          'Final price not confirmed yet'
+                        )}
                       </span>
                     </span>
-                    <span className="text-2xl font-bold text-text-muted">{printJob.offers ? formatINR(printJob.pricing.total) : '…'}</span>
+                    <span className="text-2xl font-bold text-text-muted">
+                      {isSyncing ? <Shimmer className="h-7 w-20" /> : printJob.offers ? formatINR(printJob.pricing.total) : <Shimmer className="h-7 w-20" />}
+                    </span>
                   </>
                 )}
               </div>

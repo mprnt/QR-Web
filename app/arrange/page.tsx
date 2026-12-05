@@ -7,6 +7,7 @@ import { SessionTimer } from '@/components/SessionTimer';
 import { useEffect, useState } from 'react';
 import { listSources, removeSource, reorderSources, type SourceFile } from '@/lib/api/client';
 import { formatBytes, pluralize } from '@/lib/format';
+import { LoadingScene } from '@/components/LoadingScene';
 
 export default function ArrangePage() {
   const router = useRouter();
@@ -115,7 +116,7 @@ export default function ArrangePage() {
           )}
 
           {files === null ? (
-            <p className="text-text-muted text-center py-12">Loading your files…</p>
+            <LoadingScene variant="stack" title="Getting your files" messages={['Fetching your documents…', 'Lining them up in order…']} />
           ) : (
             <>
               <ol className="space-y-3">
