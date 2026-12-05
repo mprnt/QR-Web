@@ -5,11 +5,19 @@ import { homeHref, usePrintJob } from '@/context/PrintJobContext';
 import { ProgressBar } from '@/components/ProgressBar';
 import { SessionTimer } from '@/components/SessionTimer';
 import { useEffect, useRef, useState } from 'react';
-import { listSources, uploadSources, type SourceUploadResult } from '@/lib/api/client';
+import { getSourcePreview, listSources, uploadSources, type SourceUploadResult } from '@/lib/api/client';
+import { formatBytes, pluralize } from '@/lib/format';
 
 const MAX_FILES = 10;
 const MAX_FILE_BYTES = 25 * 1024 * 1024;
 const VALID_TYPES = ['application/pdf', 'image/png', 'image/jpeg', 'image/jpg'];
+
+/** What is being sent right now, shown on the progress panel. */
+interface Sending {
+  names: string[];
+  totalBytes: number;
+  fraction: number;
+}
 
 interface FileProblem {
   filename: string;
@@ -28,12 +36,68 @@ function localProblem(file: File): string | null {
   return null;
 }
 
+/** Shows what is being sent, how far it has got, and what happens next. */
+function UploadProgress({ sending }: { sending: Sending }) {
+  const sentBytes = Math.round(sending.totalBytes * sending.fraction);
+  const percent = Math.round(sending.fraction * 100);
+  const checking = sending.fraction >= 1;
+  const shown = sending.names.slice(0, 4);
+  const hidden = sending.names.length - shown.length;
+
+  return (
+    <div className="w-full space-y-4 text-left" role="status" aria-live="polite">
+      <div>
+        <p className="text-lg font-bold text-text">
+          {checking ? 'Checking your files…' : `Sending ${pluralize(sending.names.length, 'file')}…`}
+        </p>
+        <p className="text-sm text-text-muted">
+          {checking
+            ? 'Almost there. Large files can take a moment to check.'
+            : 'Keep this page open until the upload finishes.'}
+        </p>
+      </div>
+
+      <div>
+        <div
+          role="progressbar"
+          aria-label="Upload progress"
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={percent}
+          className="h-3 w-full overflow-hidden rounded-full bg-border"
+        >
+          <div
+            className={`h-full rounded-full bg-primary transition-[width] duration-300 ${checking ? 'animate-pulse' : ''}`}
+            style={{ width: `${checking ? 100 : percent}%` }}
+          />
+        </div>
+        <div className="mt-2 flex justify-between text-sm text-text-muted">
+          <span>
+            {formatBytes(sentBytes)} of {formatBytes(sending.totalBytes)}
+          </span>
+          <span className="font-semibold text-text">{checking ? '100%' : `${percent}%`}</span>
+        </div>
+      </div>
+
+      <ul className="space-y-1 text-sm text-text-muted">
+        {shown.map((name, i) => (
+          <li key={`${name}-${i}`} className="truncate">
+            {name}
+          </li>
+        ))}
+        {hidden > 0 && <li>and {hidden} more</li>}
+      </ul>
+    </div>
+  );
+}
+
 export default function UploadPage() {
   const router = useRouter();
   const { updateDocument, printJob, hydrated } = usePrintJob();
   const sessionId = printJob.backendSessionId;
   const [isDragging, setIsDragging] = useState(false);
   const [uploading, setUploading] = useState(false);
+  const [sending, setSending] = useState<Sending | null>(null);
   const [addedCount, setAddedCount] = useState(0);
   const [addedPages, setAddedPages] = useState(0);
   const [problems, setProblems] = useState<FileProblem[]>([]);
@@ -99,8 +163,15 @@ export default function UploadPage() {
     }
 
     setUploading(true);
+    setSending({
+      names: ready.map((f) => f.name),
+      totalBytes: ready.reduce((sum, f) => sum + f.size, 0),
+      fraction: 0,
+    });
     try {
-      const { results } = await uploadSources(sessionId, ready);
+      const { results } = await uploadSources(sessionId, ready, (fraction) =>
+        setSending((prev) => (prev ? { ...prev, fraction } : prev))
+      );
       const serverProblems = results
         .filter((r: SourceUploadResult) => !r.ok && r.error)
         .map((r) => ({ filename: r.filename, message: r.error!.message }));
@@ -109,6 +180,8 @@ export default function UploadPage() {
       setProblems([...found, ...serverProblems]);
 
       if (accepted > 0) {
+        // Build the preview now, while the customer reads the list, so the next screen is ready.
+        getSourcePreview(sessionId).catch(() => {});
         const files = await listSources(sessionId);
         const pages = files.reduce((sum, f) => sum + f.pageCount, 0);
         const bytes = files.reduce((sum, f) => sum + f.sizeBytes, 0);
@@ -134,6 +207,7 @@ export default function UploadPage() {
       ]);
     } finally {
       setUploading(false);
+      setSending(null);
     }
   };
 
@@ -223,15 +297,8 @@ export default function UploadPage() {
                 : 'border-border bg-surface-secondary'
             }`}
           >
-            {uploading ? (
-              <div className="space-y-4">
-                <div className="inline-flex items-center justify-center w-16 h-16 bg-primary/10 rounded-2xl animate-pulse">
-                  <svg className="w-10 h-10 text-primary" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12" />
-                  </svg>
-                </div>
-                <p className="text-xl font-semibold text-text">Uploading your files…</p>
-              </div>
+            {uploading && sending ? (
+              <UploadProgress sending={sending} />
             ) : (
               <>
                 <div className="inline-flex items-center justify-center w-16 h-16 bg-primary/10 rounded-2xl mb-4">
