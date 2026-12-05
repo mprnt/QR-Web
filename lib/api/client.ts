@@ -431,16 +431,38 @@ export interface SourcePreviewPage {
 }
 
 /** Adds files to the session. Each file's result is reported, so a bad file can be named. */
-export async function uploadSources(sessionId: string, files: File[]): Promise<SourceUploadResponse> {
+/**
+ * Sends the files in one request. `onProgress` gets a fraction from 0 to 1 as the
+ * bytes leave this device. fetch cannot report upload progress, so XMLHttpRequest is used.
+ */
+export function uploadSources(
+  sessionId: string,
+  files: File[],
+  onProgress?: (fraction: number) => void
+): Promise<SourceUploadResponse> {
   const formData = new FormData();
   for (const file of files) formData.append('documents', file);
-  const response = await fetch(`${API_BASE_URL}/sessions/${sessionId}/sources`, {
-    method: 'POST',
-    headers: authHeaders(),
-    body: formData,
+
+  return new Promise<SourceUploadResponse>((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', `${API_BASE_URL}/sessions/${sessionId}/sources`);
+    for (const [name, value] of Object.entries(authHeaders())) xhr.setRequestHeader(name, value);
+
+    xhr.upload.onprogress = (event) => {
+      if (onProgress && event.lengthComputable && event.total > 0) {
+        onProgress(Math.min(1, event.loaded / event.total));
+      }
+    };
+    xhr.onerror = () => reject(new APIError('Could not reach the print service. Check your connection and try again.', 0));
+    xhr.ontimeout = () => reject(new APIError('The upload took too long. Please try again.', 0));
+    xhr.onload = () => {
+      // Same parsing and error messages as every other request.
+      const response = new Response(xhr.responseText, { status: xhr.status });
+      handleResponse<{ data: SourceUploadResponse }>(response)
+        .then((result) => resolve(result.data), reject);
+    };
+    xhr.send(formData);
   });
-  const result = await handleResponse<{ data: SourceUploadResponse }>(response);
-  return result.data;
 }
 
 export async function listSources(sessionId: string): Promise<SourceFile[]> {
@@ -472,10 +494,16 @@ export async function removeSource(sessionId: string, sourceId: string): Promise
 }
 
 /** The merged PDF as one thumbnail per page, labelled with its file. */
+/**
+ * The merged pages. With `thumbnails` false only the page list comes back (no images),
+ * which is fast, so the screen can show its layout before the pictures are ready.
+ */
 export async function getSourcePreview(
-  sessionId: string
+  sessionId: string,
+  options: { thumbnails?: boolean } = {}
 ): Promise<{ pageCount: number; pages: SourcePreviewPage[] }> {
-  const response = await fetch(`${API_BASE_URL}/sessions/${sessionId}/sources/preview`, {
+  const query = options.thumbnails === false ? '?thumbnails=0' : '';
+  const response = await fetch(`${API_BASE_URL}/sessions/${sessionId}/sources/preview${query}`, {
     headers: authHeaders(),
   });
   const result = await handleResponse<{ data: { pageCount: number; pages: SourcePreviewPage[] } }>(response);
