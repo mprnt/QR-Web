@@ -5,16 +5,36 @@ import {
   applySettings,
   chargedAmount,
   defaultPrintJob,
+  fitSettings,
   fromStored,
   getPricing,
   mergeServerSession,
   msUntil,
   needsJobSync,
   toStored,
-  type KioskOptions,
+  type KioskOffers,
+  type Offer,
   type PrintJob,
   type ServerSession,
 } from '../lib/jobState.ts';
+
+const offer = (
+  colorMode: 'bw' | 'color',
+  pricePerPage: number,
+  extra: Partial<Offer> = {}
+): Offer => ({
+  paperType: 'A4_PLAIN',
+  label: 'A4 plain',
+  paperSize: 'a4',
+  finish: 'plain',
+  colorMode,
+  pricePerPage,
+  doubleSided: true,
+  maxCopies: 10,
+  ...extra,
+});
+
+const OFFERS: KioskOffers = { minCharge: 0, options: [offer('bw', 2), offer('color', 5)] };
 
 const order = { keyId: 'rzp_test_x', orderId: 'order_1', amount: 20, currency: 'INR' };
 
@@ -34,8 +54,7 @@ function jobWithOrder(): PrintJob {
     ...defaultPrintJob,
     backendSessionId: 'sess-1',
     sessionToken: 'tok',
-    printOptions: kioskOptions,
-    settings: { ...defaultPrintJob.settings, paperType: 'A4_PLAIN' },
+    offers: OFFERS,
     document: { ...defaultPrintJob.document, documentId: 'doc-1', name: 'a.pdf', pages: 5 },
     printJobId: 'job-1',
     jobPricing: { pricePerPage: 2, totalPages: 5, totalAmount: 10 },
@@ -151,27 +170,76 @@ test('timer counts down to the backend expiresAt (bug 4)', () => {
   assert.equal(msUntil('garbage', now), null);
 });
 
-test('estimate uses the price of the chosen kiosk option, per side and copy', () => {
+test('estimate uses the offer price for the chosen paper and colour, per side and copy', () => {
+  const offers: KioskOffers = { minCharge: 0, options: [offer('bw', 3), offer('color', 7)] };
   const document = { ...defaultPrintJob.document, pages: 5 };
-  const settings = { ...defaultPrintJob.settings, paperType: 'A4_PLAIN' };
-  const bw = getPricing({ ...settings, copies: 2 }, document, kioskOptions);
-  assert.deepEqual(bw, { basePrice: 2, totalPages: 10, total: 20 });
-  const colorDouble = getPricing({ ...settings, colorMode: 'color', printSides: 'double', copies: 2 }, document, kioskOptions);
-  assert.deepEqual(colorDouble, { basePrice: 5, totalPages: 6, total: 30 });
-  const withMin = getPricing(settings, { ...document, pages: 1 }, { ...kioskOptions, minCharge: 10 });
+  const bw = getPricing({ ...defaultPrintJob.settings, copies: 2 }, document, offers);
+  assert.deepEqual(bw, { basePrice: 3, totalPages: 10, total: 30 });
+  const colorDouble = getPricing(
+    { ...defaultPrintJob.settings, colorMode: 'color', printSides: 'double', copies: 2 },
+    document,
+    offers
+  );
+  assert.deepEqual(colorDouble, { basePrice: 7, totalPages: 6, total: 42 });
+  const withMin = getPricing(defaultPrintJob.settings, { ...document, pages: 1 }, { ...offers, minCharge: 10 });
   assert.equal(withMin.total, 10);
 });
 
-test('without backend options there is no price, only the page count', () => {
+test('without offers there is no price, only the page count', () => {
   const document = { ...defaultPrintJob.document, pages: 3 };
-  const settings = { ...defaultPrintJob.settings, paperType: 'A4_PLAIN' };
-  assert.deepEqual(getPricing(settings, document, null), { basePrice: 0, totalPages: 3, total: 0 });
-  assert.equal(defaultPrintJob.printOptions, null, 'no hardcoded default options');
-  assert.equal(defaultPrintJob.settings.paperType, '', 'no paper assumed before the kiosk offers one');
+  assert.deepEqual(getPricing(defaultPrintJob.settings, document, null), { basePrice: 0, totalPages: 3, total: 0 });
+  assert.equal(defaultPrintJob.offers, null, 'no hardcoded offers');
 });
 
-test('a paper the kiosk does not offer has no price', () => {
+test('a choice the kiosk does not offer has no price', () => {
   const document = { ...defaultPrintJob.document, pages: 3 };
-  const unavailable = { ...defaultPrintJob.settings, paperType: 'A3_GLOSSY' };
-  assert.deepEqual(getPricing(unavailable, document, kioskOptions), { basePrice: 0, totalPages: 3, total: 0 });
+  const glossyOnly: KioskOffers = { minCharge: 0, options: [offer('bw', 2, { paperType: 'A4_GLOSSY', label: 'A4 glossy', finish: 'glossy' })] };
+  assert.deepEqual(getPricing({ ...defaultPrintJob.settings, paperType: 'A4_PLAIN' }, document, glossyOnly), {
+    basePrice: 0,
+    totalPages: 3,
+    total: 0,
+  });
+});
+
+test('fitSettings moves a choice the kiosk does not offer onto one it does', () => {
+  const kiosk: KioskOffers = {
+    minCharge: 0,
+    options: [
+      offer('bw', 2, { paperType: 'A4_GLOSSY', label: 'A4 glossy', finish: 'glossy', doubleSided: false, maxCopies: 3 }),
+    ],
+  };
+  const fitted = fitSettings(
+    { ...defaultPrintJob.settings, paperType: 'LETTER_PLAIN', colorMode: 'color', printSides: 'double', copies: 8 },
+    kiosk
+  );
+  assert.equal(fitted.paperType, 'A4_GLOSSY', 'falls back to the first paper offered');
+  assert.equal(fitted.colorMode, 'bw', 'colour not offered on that paper: uses B&W');
+  assert.equal(fitted.printSides, 'single', 'no double-sided on that offer');
+  assert.equal(fitted.copies, 3, 'capped at the offer maxCopies');
+});
+
+test('fitSettings keeps a valid choice and leaves settings alone while offers are unknown', () => {
+  const choice = { ...defaultPrintJob.settings, colorMode: 'color' as const, printSides: 'double' as const, copies: 4 };
+  assert.deepEqual(fitSettings(choice, OFFERS), choice);
+  assert.deepEqual(fitSettings(choice, null), choice);
+});
+
+test('applySettings never stores a combination the kiosk cannot make', () => {
+  const kiosk: KioskOffers = { minCharge: 0, options: [offer('bw', 2, { doubleSided: false })] };
+  const job = { ...defaultPrintJob, offers: kiosk, document: { ...defaultPrintJob.document, pages: 4 } };
+  const next = applySettings(job, { colorMode: 'color', printSides: 'double' });
+  assert.equal(next.settings.colorMode, 'bw');
+  assert.equal(next.settings.printSides, 'single');
+});
+
+test('a saved job from before paper types is migrated, and its offers are dropped', () => {
+  const legacy = {
+    ...jobWithOrder(),
+    settings: { colorMode: 'bw', paperSize: 'letter', pageRange: 'all', copies: 1, orientation: 'portrait', printSides: 'single' },
+  };
+  const restored = fromStored(JSON.stringify(toStored(legacy as unknown as PrintJob)));
+  assert.ok(restored);
+  assert.equal(restored.settings.paperType, 'LETTER_PLAIN');
+  assert.equal(restored.offers, null, 'offers are fetched again, never trusted from storage');
+  assert.equal('paperSize' in restored.settings, false);
 });

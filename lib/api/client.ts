@@ -4,7 +4,7 @@
  */
 
 import { APIError, handleResponse } from './http';
-import { parseKioskOptions, STORAGE_KEY, type KioskOptions, type ServerSession } from '../jobState';
+import { STORAGE_KEY, type KioskOffers, type ServerSession } from '../jobState';
 import { resolveSessionToken } from './sessionToken';
 
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3000/api/v1';
@@ -88,13 +88,14 @@ export async function getSession(sessionId: string): Promise<GetSessionResponse[
 // ==================== PRINT OPTIONS ====================
 
 /**
- * Every paper, colour and price combination a kiosk can produce right now.
- * An unknown or inactive kiosk gets an empty list, not an error.
+ * What this kiosk can print right now, with prices (GET /public/options). Only
+ * combinations a printer there has loaded and can make are listed. An inactive
+ * or unknown kiosk gets an empty list, which the app shows as unavailable.
  */
-export async function getKioskOptions(kioskId: string): Promise<KioskOptions> {
+export async function getKioskOffers(kioskId: string): Promise<KioskOffers> {
   const response = await fetch(`${API_BASE_URL}/public/options?kioskId=${encodeURIComponent(kioskId)}`);
-  const result = await handleResponse<{ status: string; data: unknown }>(response);
-  return parseKioskOptions(result.data);
+  const result = await handleResponse<{ status: string; data: KioskOffers }>(response);
+  return { minCharge: result.data.minCharge, options: result.data.options ?? [] };
 }
 
 // ==================== DOCUMENT ENDPOINTS ====================
@@ -165,13 +166,14 @@ export async function uploadDocument(
 // ==================== PRINT JOB ENDPOINTS ====================
 
 export interface PrintSettings {
+  paperType: string;
   colorMode: 'bw' | 'color';
   copies: number;
   pageRange: 'all' | 'custom';
   customRange?: string;
   printSides: 'single' | 'double';
-  /** Catalogue code such as A4_GLOSSY. The backend prefers this over a bare paper size. */
-  paperType: string;
+  /** Kept alongside paperType for older readers of the job. Derived from the chosen offer. */
+  paperSize: 'a4' | 'a3' | 'letter';
   orientation: 'portrait' | 'landscape';
 }
 
@@ -393,6 +395,91 @@ export async function listKiosks(): Promise<Kiosk[]> {
   const response = await fetch(`${API_BASE_URL}/setup/kiosks`);
   const result = await handleResponse<ListKiosksResponse>(response);
   return result.data.kiosks;
+}
+
+// ==================== MULTI-FILE PRINT ====================
+// Several files per session, merged into one PDF before printing. See
+// mprnt-backend docs/MULTI_FILE_PRINT_SPEC.md.
+
+export interface SourceFile {
+  id: string;
+  position: number;
+  filename: string;
+  fileType: string;
+  sizeBytes: number;
+  pageCount: number;
+}
+
+export interface SourceUploadResult {
+  filename: string;
+  ok: boolean;
+  file?: SourceFile;
+  error?: { code: string; message: string };
+}
+
+export interface SourceUploadResponse {
+  results: SourceUploadResult[];
+  files: SourceFile[];
+}
+
+export interface SourcePreviewPage {
+  pageNumber: number;
+  filename: string;
+  pageInFile: number;
+  /** PNG as a data URL. */
+  thumbnail: string;
+}
+
+/** Adds files to the session. Each file's result is reported, so a bad file can be named. */
+export async function uploadSources(sessionId: string, files: File[]): Promise<SourceUploadResponse> {
+  const formData = new FormData();
+  for (const file of files) formData.append('documents', file);
+  const response = await fetch(`${API_BASE_URL}/sessions/${sessionId}/sources`, {
+    method: 'POST',
+    headers: authHeaders(),
+    body: formData,
+  });
+  const result = await handleResponse<{ data: SourceUploadResponse }>(response);
+  return result.data;
+}
+
+export async function listSources(sessionId: string): Promise<SourceFile[]> {
+  const response = await fetch(`${API_BASE_URL}/sessions/${sessionId}/sources`, {
+    headers: authHeaders(),
+  });
+  const result = await handleResponse<{ data: { files: SourceFile[] } }>(response);
+  return result.data.files;
+}
+
+/** Sets the print order. Pass every file id, in the order they should print. */
+export async function reorderSources(sessionId: string, sourceIds: string[]): Promise<SourceFile[]> {
+  const response = await fetch(`${API_BASE_URL}/sessions/${sessionId}/sources/order`, {
+    method: 'PUT',
+    headers: authHeaders(JSON_HEADERS),
+    body: JSON.stringify({ sourceIds }),
+  });
+  const result = await handleResponse<{ data: { files: SourceFile[] } }>(response);
+  return result.data.files;
+}
+
+export async function removeSource(sessionId: string, sourceId: string): Promise<SourceFile[]> {
+  const response = await fetch(`${API_BASE_URL}/sessions/${sessionId}/sources/${sourceId}`, {
+    method: 'DELETE',
+    headers: authHeaders(),
+  });
+  const result = await handleResponse<{ data: { files: SourceFile[] } }>(response);
+  return result.data.files;
+}
+
+/** The merged PDF as one thumbnail per page, labelled with its file. */
+export async function getSourcePreview(
+  sessionId: string
+): Promise<{ pageCount: number; pages: SourcePreviewPage[] }> {
+  const response = await fetch(`${API_BASE_URL}/sessions/${sessionId}/sources/preview`, {
+    headers: authHeaders(),
+  });
+  const result = await handleResponse<{ data: { pageCount: number; pages: SourcePreviewPage[] } }>(response);
+  return result.data;
 }
 
 export { APIError };

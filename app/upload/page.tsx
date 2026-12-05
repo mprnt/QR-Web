@@ -4,20 +4,41 @@ import { useRouter } from 'next/navigation';
 import { homeHref, usePrintJob } from '@/context/PrintJobContext';
 import { ProgressBar } from '@/components/ProgressBar';
 import { SessionTimer } from '@/components/SessionTimer';
-import { useState, useRef, useEffect } from 'react';
-import { createSession, uploadDocument } from '@/lib/api/client';
-import { ErrorCard } from '@/components/ErrorCard';
+import { useEffect, useRef, useState } from 'react';
+import { listSources, uploadSources, type SourceUploadResult } from '@/lib/api/client';
+
+const MAX_FILES = 10;
+const MAX_FILE_BYTES = 25 * 1024 * 1024;
+const VALID_TYPES = ['application/pdf', 'image/png', 'image/jpeg', 'image/jpg'];
+
+interface FileProblem {
+  filename: string;
+  message: string;
+}
+
+/** Checks a file on this device before sending it. The server checks it again. */
+function localProblem(file: File): string | null {
+  if (!VALID_TYPES.includes(file.type)) {
+    return 'Not a PDF, JPG or PNG file. Save it as one of those and choose it again.';
+  }
+  if (file.size === 0) return 'This file is empty. Check it and choose it again.';
+  if (file.size > MAX_FILE_BYTES) {
+    return `This file is ${(file.size / 1024 / 1024).toFixed(1)} MB. The limit is 25 MB per file.`;
+  }
+  return null;
+}
 
 export default function UploadPage() {
   const router = useRouter();
-  const { updateDocument, printJob, hydrated, setBackendSession } = usePrintJob();
+  const { updateDocument, printJob, hydrated } = usePrintJob();
+  const sessionId = printJob.backendSessionId;
   const [isDragging, setIsDragging] = useState(false);
   const [uploading, setUploading] = useState(false);
-  const [progress, setProgress] = useState(0);
-  const [uploaded, setUploaded] = useState(false);
+  const [addedCount, setAddedCount] = useState(0);
+  const [addedPages, setAddedPages] = useState(0);
+  const [problems, setProblems] = useState<FileProblem[]>([]);
+  const [offline, setOffline] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const lastFile = useRef<File | null>(null);
-  const [uploadError, setUploadError] = useState<{ title: string; message: string; reassurance?: string; canRetry?: boolean } | null>(null);
 
   // Uploading needs a real backend session; without one, go back and get one.
   useEffect(() => {
@@ -26,111 +47,110 @@ export default function UploadPage() {
     }
   }, [hydrated, printJob.backendSessionId, printJob.kioskId, router]);
 
-  // Load the preview page ahead of time so it opens the moment the upload is done.
   useEffect(() => {
-    router.prefetch('/preview');
+    router.prefetch('/arrange');
   }, [router]);
 
-  const handleFile = async (file: File) => {
-    lastFile.current = file;
-    setUploadError(null);
+  // Files already added in this session (e.g. after a page reload).
+  useEffect(() => {
+    if (!hydrated || !sessionId) return;
+    listSources(sessionId)
+      .then((files) => {
+        setAddedCount(files.length);
+        setAddedPages(files.reduce((sum, f) => sum + f.pageCount, 0));
+      })
+      .catch(() => {
+        // Nothing added yet, or the session is unreachable. The next upload will say so.
+      });
+  }, [hydrated, sessionId]);
+
+  const handleFiles = async (chosen: File[]) => {
+    setProblems([]);
+    setOffline(false);
+    if (chosen.length === 0) return;
 
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
-      setUploadError({
-        title: "You're offline",
-        message: 'Your file can’t be sent without a connection.',
-        reassurance: 'Reconnect, then tap Try again. Nothing has been charged.',
-        canRetry: true,
-      });
+      setOffline(true);
       return;
     }
+    if (!sessionId) return;
 
-    const validTypes = ['application/pdf', 'image/png', 'image/jpeg'];
-    if (!validTypes.includes(file.type)) {
-      setUploadError({
-        title: "We can't print that file type",
-        message: 'Please choose a PDF, PNG or JPEG file.',
-      });
-      return;
+    const found: FileProblem[] = [];
+    const ready: File[] = [];
+    const room = Math.max(0, MAX_FILES - addedCount);
+
+    for (const file of chosen) {
+      const problem = localProblem(file);
+      if (problem) {
+        found.push({ filename: file.name, message: problem });
+      } else if (ready.length >= room) {
+        found.push({
+          filename: file.name,
+          message: `You can print up to ${MAX_FILES} files at a time. Remove a file to add this one.`,
+        });
+      } else {
+        ready.push(file);
+      }
     }
 
-    if (file.size === 0) {
-      setUploadError({
-        title: 'That file is empty',
-        message: 'There is nothing in this file to print. Please choose a different one.',
-      });
-      return;
-    }
-
-    if (file.size > 10 * 1024 * 1024) {
-      setUploadError({
-        title: 'That file is too big',
-        message: `The limit is 10 MB and this file is ${(file.size / 1024 / 1024).toFixed(1)} MB. Try a smaller file or compress it first.`,
-      });
+    if (ready.length === 0) {
+      setProblems(found);
       return;
     }
 
     setUploading(true);
-    setUploaded(false);
-    setProgress(0);
-
     try {
-      let sessionId = printJob.backendSessionId;
-      if (!sessionId) throw new Error('Your session has ended. Please scan the kiosk QR code again.');
+      const { results } = await uploadSources(sessionId, ready);
+      const serverProblems = results
+        .filter((r: SourceUploadResult) => !r.ok && r.error)
+        .map((r) => ({ filename: r.filename, message: r.error!.message }));
+      const accepted = results.filter((r) => r.ok).length;
 
-      // The backend holds one document (and one print job) per session, so a
-      // different file needs a fresh session at the same kiosk.
-      if (printJob.document.documentId) {
-        const fresh = await createSession(printJob.kioskId);
-        setBackendSession(fresh.data.sessionId, fresh.data.expiresAt, fresh.data.sessionToken);
-        sessionId = fresh.data.sessionId;
+      setProblems([...found, ...serverProblems]);
+
+      if (accepted > 0) {
+        const files = await listSources(sessionId);
+        const pages = files.reduce((sum, f) => sum + f.pageCount, 0);
+        const bytes = files.reduce((sum, f) => sum + f.sizeBytes, 0);
+        setAddedCount(files.length);
+        setAddedPages(pages);
+        updateDocument({
+          file: null,
+          name: files.length === 1 ? files[0].filename : `${files.length} files`,
+          pages: Math.max(1, pages),
+          size: bytes,
+          documentId: `sources:${sessionId}`,
+          processed: true,
+        });
       }
-
-      const document = await uploadDocument(sessionId, file, setProgress);
-
-      console.log('✓ Document uploaded:', document.documentId);
-
-      updateDocument({
-        file,
-        name: file.name,
-        pages: Math.max(1, document.pageCount || 1),
-        size: file.size,
-        documentId: document.documentId,
-        fileType: document.fileType,
-        processed: document.processed,
-      });
-
-      // Stay on the progress view until the preview page takes over. Dropping
-      // back to the drop zone here flashed the upload screen for a second or two
-      // between 100% and the preview.
-      setUploaded(true);
-      router.push('/preview');
-    } catch (error: any) {
+    } catch (error) {
       console.error('Upload failed:', error);
-      setUploadError({
-        title: "Your file didn't upload",
-        message: error?.message || 'Something went wrong while sending your file.',
-        reassurance: "You haven't been charged.",
-        canRetry: true,
-      });
+      setProblems([
+        ...found,
+        {
+          filename: ready.length === 1 ? ready[0].name : `${ready.length} files`,
+          message: error instanceof Error ? error.message : 'Something went wrong while sending your files.',
+        },
+      ]);
+    } finally {
       setUploading(false);
-      setProgress(0);
     }
   };
 
   const handleDrop = (e: React.DragEvent) => {
     e.preventDefault();
     setIsDragging(false);
-    const file = e.dataTransfer.files[0];
-    if (file) handleFile(file);
+    handleFiles(Array.from(e.dataTransfer.files));
   };
 
   const handleFileInput = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
+    const chosen = Array.from(e.target.files ?? []);
     // Cleared so choosing the same file again still fires a change event.
     e.target.value = '';
-    if (file) handleFile(file);
+    handleFiles(chosen);
   };
+
+  const canContinue = addedCount > 0 && !uploading;
 
   return (
     <div className="min-h-screen bg-surface flex flex-col">
@@ -151,7 +171,7 @@ export default function UploadPage() {
           </div>
           <ProgressBar currentStep={1} totalSteps={5} />
           <div className="text-center mt-3">
-            <h1 className="text-2xl font-bold text-text">Upload Document</h1>
+            <h1 className="text-2xl font-bold text-text">Upload Documents</h1>
             <p className="text-text-muted mt-0.5 text-sm">Step 1 of 5</p>
           </div>
         </div>
@@ -159,26 +179,37 @@ export default function UploadPage() {
 
       {/* Upload Zone */}
       <div className="flex-1 p-4 flex items-center justify-center">
-        <div className="max-w-2xl w-full animate-on-scroll-scale">
-          {uploadError && (
-            <div className="mb-4">
-              <ErrorCard
-                title={uploadError.title}
-                message={uploadError.message}
-                reassurance={uploadError.reassurance}
-                action={
-                  uploadError.canRetry && lastFile.current
-                    ? { label: 'Try again', onClick: () => handleFile(lastFile.current!) }
-                    : { label: 'Choose another file', onClick: () => fileInputRef.current?.click() }
-                }
-                secondary={
-                  uploadError.canRetry
-                    ? { label: 'Choose another file', onClick: () => fileInputRef.current?.click() }
-                    : undefined
-                }
-              />
+        <div className="max-w-2xl w-full animate-on-scroll-scale space-y-4">
+          {offline && (
+            <div className="rounded-xl border border-border bg-surface-secondary p-4 text-sm text-text">
+              <p className="font-semibold">You&apos;re offline</p>
+              <p className="text-text-muted">Your files can&apos;t be sent without a connection. Reconnect, then choose them again. Nothing has been charged.</p>
             </div>
           )}
+
+          {problems.length > 0 && (
+            <div className="rounded-xl border border-danger/40 bg-danger/5 p-4 space-y-3">
+              <p className="font-semibold text-text">
+                {problems.length === 1 ? 'One file could not be added' : `${problems.length} files could not be added`}
+              </p>
+              <ul className="space-y-2 text-sm">
+                {problems.map((p, i) => (
+                  <li key={`${p.filename}-${i}`}>
+                    <span className="font-semibold text-text break-all">{p.filename}</span>
+                    <span className="block text-text-muted">{p.message}</span>
+                  </li>
+                ))}
+              </ul>
+              <p className="text-xs text-text-muted">The other files are kept. You haven&apos;t been charged.</p>
+            </div>
+          )}
+
+          {addedCount > 0 && !uploading && (
+            <div className="rounded-xl bg-surface-secondary p-4 text-sm text-text">
+              {addedCount} {addedCount === 1 ? 'file' : 'files'} added · {addedPages} {addedPages === 1 ? 'page' : 'pages'} in total
+            </div>
+          )}
+
           <div
             onDragOver={(e) => {
               e.preventDefault();
@@ -199,20 +230,7 @@ export default function UploadPage() {
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12" />
                   </svg>
                 </div>
-                <p className="text-xl font-semibold text-text">
-                  {uploaded
-                    ? 'Uploaded! Opening preview…'
-                    : progress >= 100
-                      ? 'Preparing your document…'
-                      : 'Uploading...'}
-                </p>
-                <div className="w-full max-w-xs mx-auto bg-border/40 rounded-full h-2.5 overflow-hidden">
-                  <div
-                    className="bg-primary h-full rounded-full transition-all duration-200"
-                    style={{ width: `${progress}%` }}
-                  />
-                </div>
-                <p className="text-sm text-text-muted font-medium">{progress.toFixed(0)}%</p>
+                <p className="text-xl font-semibold text-text">Uploading your files…</p>
               </div>
             ) : (
               <>
@@ -222,16 +240,13 @@ export default function UploadPage() {
                   </svg>
                 </div>
 
-                <h2 className="text-xl font-bold text-text mb-1">
-                  Drop your file here
-                </h2>
-                <p className="text-text-muted mb-6">
-                  or tap below to browse
-                </p>
+                <h2 className="text-xl font-bold text-text mb-1">Drop your files here</h2>
+                <p className="text-text-muted mb-6">or tap below to browse. You can choose up to {MAX_FILES} files.</p>
 
                 <input
                   ref={fileInputRef}
                   type="file"
+                  multiple
                   accept=".pdf,.png,.jpg,.jpeg"
                   onChange={handleFileInput}
                   className="hidden"
@@ -241,27 +256,26 @@ export default function UploadPage() {
                   onClick={() => fileInputRef.current?.click()}
                   className="px-8 py-3.5 bg-primary hover:bg-primary-dark text-white rounded-xl font-semibold text-lg transition-all shadow-lg shadow-primary/20 active:scale-[0.97]"
                 >
-                  Browse Files
+                  {addedCount > 0 ? 'Add more files' : 'Browse Files'}
                 </button>
 
                 <div className="mt-6 flex items-center justify-center gap-4 text-sm text-text-muted">
-                  <div className="flex items-center gap-1.5">
-                    <svg className="w-4 h-4 text-success" fill="currentColor" viewBox="0 0 20 20">
-                      <path fillRule="evenodd" d="M16.707 5.293a1 1 0 010 1.414l-8 8a1 1 0 01-1.414 0l-4-4a1 1 0 011.414-1.414L8 12.586l7.293-7.293a1 1 0 011.414 0z" clipRule="evenodd" />
-                    </svg>
-                    PDF, PNG, JPEG
-                  </div>
+                  <span>PDF, PNG, JPEG</span>
                   <span className="text-border">•</span>
-                  <div className="flex items-center gap-1.5">
-                    <svg className="w-4 h-4 text-success" fill="currentColor" viewBox="0 0 20 20">
-                      <path fillRule="evenodd" d="M16.707 5.293a1 1 0 010 1.414l-8 8a1 1 0 01-1.414 0l-4-4a1 1 0 011.414-1.414L8 12.586l7.293-7.293a1 1 0 011.414 0z" clipRule="evenodd" />
-                    </svg>
-                    Max 10MB
-                  </div>
+                  <span>Max 25 MB each</span>
                 </div>
               </>
             )}
           </div>
+
+          {canContinue && (
+            <button
+              onClick={() => router.push('/arrange')}
+              className="w-full py-3.5 bg-primary hover:bg-primary-dark text-white rounded-xl font-semibold text-lg transition-all shadow-lg shadow-primary/20 active:scale-[0.97]"
+            >
+              Continue
+            </button>
+          )}
         </div>
       </div>
     </div>

@@ -5,6 +5,7 @@ import {
   applyDocument,
   applySettings,
   defaultPrintJob,
+  fitSettings,
   fromStored,
   getPricing,
   mergeServerSession,
@@ -17,7 +18,7 @@ import {
   type PrintJob,
   type Settings,
 } from '@/lib/jobState';
-import { getKioskOptions, getSession, setSessionToken } from '@/lib/api/client';
+import { getKioskOffers, getSession, setSessionToken } from '@/lib/api/client';
 import { APIError } from '@/lib/api/http';
 
 export type { Document, JobPricing, Payment, Pricing, PrintJob, Settings } from '@/lib/jobState';
@@ -28,6 +29,8 @@ interface PrintJobContextType {
   hydrated: boolean;
   updateDocument: (doc: Partial<Document>) => void;
   updateSettings: (settings: Partial<Settings>) => void;
+  /** Re-reads what the kiosk offers now and fits the settings to it. */
+  refreshOffers: () => Promise<void>;
   updatePricing: (pricing: Partial<Pricing>) => void;
   updatePayment: (payment: Partial<Payment>) => void;
   updateStatus: (status: PrintJob['status']) => void;
@@ -146,35 +149,31 @@ export function PrintJobProvider({ children }: { children: ReactNode }) {
     if (printJob.sessionToken !== undefined) setSessionToken(printJob.sessionToken);
   }, [printJob.sessionToken]);
 
-  // Print options (paper, colour, price, limits) are set per kiosk on the backend,
-  // so fetch them rather than assume them. Prices are recomputed as soon as they arrive.
-  useEffect(() => {
-    if (!hydrated || !printJob.kioskId) return;
-    let cancelled = false;
-    setOptionsStatus('loading');
-    getKioskOptions(printJob.kioskId)
-      .then((printOptions) => {
-        if (cancelled) return;
-        setPrintJob(prev => ({
-          ...prev,
-          printOptions,
-          pricing: getPricing(prev.settings, prev.document, printOptions),
-        }));
-        setOptionsStatus('ready');
-      })
-      .catch((err) => {
-        if (cancelled) return;
-        console.warn('Could not load print options', err);
-        setOptionsStatus('error');
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [hydrated, printJob.kioskId, optionsAttempt]);
+  // What the kiosk can print, and at what price, is set by the backend per
+  // kiosk, so it is fetched rather than assumed. Settings are fitted to it as
+  // soon as it arrives, so the screen never shows a choice the kiosk cannot
+  // make. Called on load and again on the settings and review screens, so a
+  // change the backend makes mid-flow is picked up before the customer pays.
+  const kioskIdRef = useRef(printJob.kioskId);
+  kioskIdRef.current = printJob.kioskId;
 
-  const reloadPrintOptions = useCallback(() => {
-    setOptionsAttempt(n => n + 1);
+  const refreshOffers = useCallback(() => {
+    const kioskId = kioskIdRef.current;
+    if (!kioskId) return Promise.resolve();
+    return getKioskOffers(kioskId)
+      .then((offers) => {
+        setPrintJob(prev => {
+          if (prev.kioskId !== kioskId) return prev;
+          const settings = fitSettings(prev.settings, offers);
+          return { ...prev, offers, settings, pricing: getPricing(settings, prev.document, offers) };
+        });
+      })
+      .catch((err) => console.warn('Could not load kiosk offers', err));
   }, []);
+
+  useEffect(() => {
+    if (hydrated && printJob.kioskId) void refreshOffers();
+  }, [hydrated, printJob.kioskId, refreshOffers]);
 
   const setBackendSession = useCallback((sessionId: string, expiresAt: string, sessionToken?: string) => {
     // Set synchronously too, so a call made right after this one is authorised.
@@ -225,14 +224,23 @@ export function PrintJobProvider({ children }: { children: ReactNode }) {
   const calculatePrice = useCallback(() => {
     setPrintJob(prev => ({
       ...prev,
-      pricing: getPricing(prev.settings, prev.document, prev.printOptions),
+      pricing: getPricing(prev.settings, prev.document, prev.offers),
     }));
   }, []);
 
-  // Keeps the kiosk so "print another" / "start over" can go straight back to it.
+  // Keeps the kiosk and its offers so "print another" / "start over" can go straight back.
   const resetJob = useCallback(() => {
     setSessionToken(null);
-    setPrintJob(prev => ({ ...defaultPrintJob, kioskId: prev.kioskId, printOptions: prev.printOptions }));
+    setPrintJob(prev => {
+      const settings = fitSettings(defaultPrintJob.settings, prev.offers);
+      return {
+        ...defaultPrintJob,
+        kioskId: prev.kioskId,
+        offers: prev.offers,
+        settings,
+        pricing: getPricing(settings, defaultPrintJob.document, prev.offers),
+      };
+    });
   }, []);
 
   // The restore effect runs before resetJob is defined; it calls through this ref.
@@ -255,6 +263,7 @@ export function PrintJobProvider({ children }: { children: ReactNode }) {
         hydrated,
         updateDocument,
         updateSettings,
+        refreshOffers,
         updatePricing,
         updatePayment,
         updateStatus,
