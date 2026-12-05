@@ -40,7 +40,7 @@ function SegmentedRow<T extends string>({ label, value, options, onChange, hint 
               onClick={() => onChange(o.value)}
               className={`px-3 py-1.5 rounded-lg text-sm font-semibold whitespace-nowrap transition-all disabled:cursor-not-allowed disabled:opacity-40 ${
                 selected ? 'bg-primary text-white shadow-sm' : 'text-text-muted hover:text-text'
-              }`}
+              } disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:text-text-muted`}
             >
               {o.label}
             </button>
@@ -51,12 +51,23 @@ function SegmentedRow<T extends string>({ label, value, options, onChange, hint 
   );
 }
 
+const COLOR_LABEL: Record<ColorMode, string> = { bw: 'B&W', color: 'Colour' };
+const COLOR_SWATCH: Record<ColorMode, string> = {
+  bw: 'bg-text',
+  color: 'bg-gradient-to-br from-amber-500 via-red-500 to-primary',
+};
+
 export default function SettingsPage() {
   const router = useRouter();
   const { printJob, updateSettings, hydrated, refreshOffers } = usePrintJob();
   const { settings, document, pricing, offers } = printJob;
 
   const hasDocument = !!printJob.document.documentId;
+  const options = printOptions?.options ?? [];
+  const papers = paperChoices(options);
+  // The option the customer has picked. Null while nothing is chosen or the kiosk does not offer it.
+  const selected = findOption(printOptions, settings.paperType, settings.colorMode);
+  const colorModesForPaper = papers.find((p) => p.paperType === settings.paperType)?.colorModes ?? [];
 
   // What this kiosk can print. Everything below is limited to it, so the
   // customer is never offered a paper, colour or sides the printers cannot do.
@@ -232,35 +243,102 @@ export default function SettingsPage() {
                   +
                 </button>
               </div>
-            </div>
 
-            {/* Page range */}
-            <div>
-              <SegmentedRow
-                label="Page range"
-                value={settings.pageRange}
-                options={[
-                  { value: 'all', label: `All (${document.pages})` },
-                  { value: 'custom', label: 'Custom' },
-                ]}
-                onChange={(pageRange) => updateSettings({ pageRange })}
-              />
-              {settings.pageRange === 'custom' && (
-                <div className="pb-3">
-                  <input
-                    type="text"
-                    inputMode="numeric"
-                    value={settings.customRange ?? ''}
-                    onChange={(e) => updateSettings({ customRange: e.target.value })}
-                    placeholder={`e.g. 1-3, 5 (of ${document.pages})`}
-                    aria-label="Pages to print"
-                    aria-invalid={rangeInvalid}
-                    className={`w-full px-4 py-3 rounded-xl bg-surface-secondary border text-text placeholder-text-muted focus:outline-none focus:ring-2 focus:ring-primary/50 ${
-                      rangeInvalid && typed ? 'border-error' : 'border-border'
-                    }`}
+              {/* Colour mode: only the modes this paper can be printed in */}
+              <div role="radiogroup" aria-label="Colour mode" className="grid grid-cols-2 gap-3 mb-3">
+                {(['bw', 'color'] as const)
+                  .filter((mode) => colorModesForPaper.includes(mode))
+                  .map((mode) => {
+                    const option = findOption(printOptions, settings.paperType, mode);
+                    const isSelected = settings.colorMode === mode;
+                    return (
+                      <button
+                        key={mode}
+                        type="button"
+                        role="radio"
+                        aria-checked={isSelected}
+                        onClick={() => applyChoice({ colorMode: mode })}
+                        className={`flex items-center gap-2.5 rounded-2xl p-3 min-[360px]:gap-3 min-[360px]:p-4 text-left transition-all ${
+                          isSelected ? 'border-2 border-primary bg-primary/10' : 'border border-border hover:border-primary/40'
+                        }`}
+                      >
+                        <span className={`w-6 h-6 rounded-full flex-shrink-0 ${COLOR_SWATCH[mode]}`} />
+                        <span>
+                          <span className="block font-bold text-text leading-tight">{COLOR_LABEL[mode]}</span>
+                          <span className="block text-sm text-text-muted">
+                            {option ? `${formatINR(option.pricePerPage)} / page` : '…'}
+                          </span>
+                        </span>
+                      </button>
+                    );
+                  })}
+              </div>
+
+              <p className="text-xs text-text-muted mb-2">
+                Minimum charge per job: {formatINR(printOptions.minCharge)}
+              </p>
+
+              <div className="divide-y divide-border/60">
+                {/* Copies */}
+                <div className="flex items-center justify-between gap-3 py-2.5">
+                  <span className="text-sm text-text-muted">
+                    Copies
+                    {selected && <span className="block text-xs">Up to {maxCopies} on this paper</span>}
+                  </span>
+                  <div className="flex items-center gap-3">
+                    <button
+                      type="button"
+                      aria-label="Fewer copies"
+                      onClick={() => updateSettings({ copies: Math.max(1, settings.copies - 1) })}
+                      disabled={settings.copies <= 1}
+                      className="w-9 h-9 rounded-lg border border-border text-lg font-bold text-text flex items-center justify-center hover:border-primary disabled:opacity-30"
+                    >
+                      −
+                    </button>
+                    <span className="w-6 text-center text-lg font-bold text-text" aria-live="polite">
+                      {settings.copies}
+                    </span>
+                    <button
+                      type="button"
+                      aria-label="More copies"
+                      onClick={() => updateSettings({ copies: Math.min(maxCopies, settings.copies + 1) })}
+                      disabled={!selected || settings.copies >= maxCopies}
+                      className="w-9 h-9 rounded-lg border border-border text-lg font-bold text-text flex items-center justify-center hover:border-primary disabled:opacity-30"
+                    >
+                      +
+                    </button>
+                  </div>
+                </div>
+
+                {/* Page range */}
+                <div>
+                  <SegmentedRow
+                    label="Page range"
+                    value={settings.pageRange}
+                    options={[
+                      { value: 'all', label: `All (${document.pages})` },
+                      { value: 'custom', label: 'Custom' },
+                    ]}
+                    onChange={(pageRange) => updateSettings({ pageRange })}
                   />
-                  {rangeHint && (
-                    <p className={`mt-1.5 text-xs ${rangeInvalid && typed ? 'text-error' : 'text-text-muted'}`}>{rangeHint}</p>
+                  {settings.pageRange === 'custom' && (
+                    <div className="pb-3">
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        value={settings.customRange ?? ''}
+                        onChange={(e) => updateSettings({ customRange: e.target.value })}
+                        placeholder={`e.g. 1-3, 5 (of ${document.pages})`}
+                        aria-label="Pages to print"
+                        aria-invalid={rangeInvalid}
+                        className={`w-full px-4 py-3 rounded-xl bg-surface-secondary border text-text placeholder-text-muted focus:outline-none focus:ring-2 focus:ring-primary/50 ${
+                          rangeInvalid && typed ? 'border-error' : 'border-border'
+                        }`}
+                      />
+                      {rangeHint && (
+                        <p className={`mt-1.5 text-xs ${rangeInvalid && typed ? 'text-error' : 'text-text-muted'}`}>{rangeHint}</p>
+                      )}
+                    </div>
                   )}
                 </div>
               )}

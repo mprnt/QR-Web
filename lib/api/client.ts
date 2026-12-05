@@ -85,7 +85,7 @@ export async function getSession(sessionId: string): Promise<GetSessionResponse[
   return result.data;
 }
 
-// ==================== PRICING ====================
+// ==================== PRINT OPTIONS ====================
 
 /**
  * What this kiosk can print right now, with prices (GET /public/options). Only

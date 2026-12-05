@@ -80,6 +80,7 @@ export default function ReviewPage() {
     };
 
     try {
+      if (!printJob.settings.paperType) throw new Error('Choose a paper on the settings page first.');
       const sessionId = printJob.backendSessionId;
       if (!sessionId) throw new Error('Your session has ended. Please scan the kiosk QR code again.');
 
@@ -134,6 +135,8 @@ export default function ReviewPage() {
   }
 
   const jobPricing = needsJobSync(printJob) ? undefined : printJob.jobPricing;
+  const paperOption = findOption(printJob.printOptions, printJob.settings.paperType, printJob.settings.colorMode);
+  const paperLabel = paperOption ? [paperOption.label, paperOption.paperSize].filter(Boolean).join(' · ') : '—';
 
   const settingsDisplay = [
     { label: 'Color Mode', value: printJob.settings.colorMode === 'bw' ? 'Black & White' : 'Color' },
