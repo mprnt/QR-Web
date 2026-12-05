@@ -4,7 +4,7 @@
  */
 
 import { APIError, handleResponse } from './http';
-import { STORAGE_KEY, type Rates, type ServerSession } from '../jobState';
+import { STORAGE_KEY, type KioskOffers, type ServerSession } from '../jobState';
 import { resolveSessionToken } from './sessionToken';
 
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3000/api/v1';
@@ -87,11 +87,15 @@ export async function getSession(sessionId: string): Promise<GetSessionResponse[
 
 // ==================== PRICING ====================
 
-/** Rates in force at a kiosk, as set from the admin dashboard. */
-export async function getKioskRates(kioskId: string): Promise<Rates> {
-  const response = await fetch(`${API_BASE_URL}/public/pricing?kioskId=${encodeURIComponent(kioskId)}`);
-  const result = await handleResponse<{ status: string; data: Rates }>(response);
-  return result.data;
+/**
+ * What this kiosk can print right now, with prices (GET /public/options). Only
+ * combinations a printer there has loaded and can make are listed. An inactive
+ * or unknown kiosk gets an empty list, which the app shows as unavailable.
+ */
+export async function getKioskOffers(kioskId: string): Promise<KioskOffers> {
+  const response = await fetch(`${API_BASE_URL}/public/options?kioskId=${encodeURIComponent(kioskId)}`);
+  const result = await handleResponse<{ status: string; data: KioskOffers }>(response);
+  return { minCharge: result.data.minCharge, options: result.data.options ?? [] };
 }
 
 // ==================== DOCUMENT ENDPOINTS ====================
@@ -162,12 +166,14 @@ export async function uploadDocument(
 // ==================== PRINT JOB ENDPOINTS ====================
 
 export interface PrintSettings {
+  paperType: string;
   colorMode: 'bw' | 'color';
   copies: number;
   pageRange: 'all' | 'custom';
   customRange?: string;
   printSides: 'single' | 'double';
-  paperSize: 'a4' | 'letter';
+  /** Kept alongside paperType for older readers of the job. Derived from the chosen offer. */
+  paperSize: 'a4' | 'a3' | 'letter';
   orientation: 'portrait' | 'landscape';
 }
 

@@ -15,14 +15,41 @@ export interface Document {
   processed?: boolean;
 }
 
+export type ColorMode = 'bw' | 'color';
+export type PaperSize = 'a4' | 'a3' | 'letter';
+
 export interface Settings {
-  colorMode: 'bw' | 'color';
+  /** Catalogue code such as A4_PLAIN or A4_GLOSSY. Only ever one the kiosk offers. */
+  paperType: string;
+  colorMode: ColorMode;
   pageRange: 'all' | 'custom';
   customRange?: string;
   copies: number;
   orientation: 'portrait' | 'landscape';
-  paperSize: 'a4' | 'letter';
   printSides: 'single' | 'double';
+}
+
+/**
+ * One thing a kiosk can print: a paper type in one colour mode, priced.
+ * GET /public/options lists only these; anything not listed is not offered.
+ */
+export interface Offer {
+  paperType: string;
+  label: string;
+  paperSize: PaperSize;
+  finish: string;
+  colorMode: ColorMode;
+  pricePerPage: number;
+  /** Whether a printer at the kiosk can print both sides for this offer. */
+  doubleSided: boolean;
+  /** The most copies one print job may ask for on this offer. */
+  maxCopies: number;
+}
+
+/** The kiosk's whole offer list and its minimum charge (GET /public/options). */
+export interface KioskOffers {
+  minCharge: number;
+  options: Offer[];
 }
 
 /** Phone-side estimate. Only ever shown labelled as an estimate. */
@@ -30,16 +57,6 @@ export interface Pricing {
   basePrice: number;
   totalPages: number;
   total: number;
-}
-
-/**
- * Per-page rates for the kiosk, as published from the admin dashboard
- * (GET /public/pricing). Null until they arrive: the app never assumes a price.
- */
-export interface Rates {
-  bwPerPage: number;
-  colorPerPage: number;
-  minCharge: number;
 }
 
 /** The price the backend computed for the print job. This is what gets charged. */
@@ -74,7 +91,8 @@ export interface PrintJob {
   document: Document;
   settings: Settings;
   pricing: Pricing;
-  rates: Rates | null;
+  /** What this kiosk can print and at what price. Null until it arrives: the app never assumes one. */
+  offers: KioskOffers | null;
   payment: Payment;
   status: 'draft' | 'pending' | 'processing' | 'complete' | 'error';
   createdAt: number;
@@ -102,11 +120,11 @@ export const defaultPrintJob: PrintJob = {
     size: 0,
   },
   settings: {
+    paperType: 'A4_PLAIN',
     colorMode: 'bw',
     pageRange: 'all',
     copies: 1,
     orientation: 'portrait',
-    paperSize: 'a4',
     printSides: 'single',
   },
   pricing: {
@@ -114,7 +132,7 @@ export const defaultPrintJob: PrintJob = {
     totalPages: 0,
     total: 0,
   },
-  rates: null,
+  offers: null,
   payment: {
     status: 'pending',
   },
@@ -137,12 +155,57 @@ export function countPagesInRange(range: string, maxPage: number): number {
   return pages.size;
 }
 
+/** The offer for one paper type in one colour mode, or undefined if the kiosk does not offer it. */
+export function findOffer(offers: KioskOffers | null, paperType: string, colorMode: ColorMode): Offer | undefined {
+  return offers?.options.find((o) => o.paperType === paperType && o.colorMode === colorMode);
+}
+
+/** One entry per paper type the kiosk offers, in the backend's order. */
+export function paperChoices(offers: KioskOffers | null): Offer[] {
+  const seen = new Set<string>();
+  return (offers?.options ?? []).filter((o) => {
+    if (seen.has(o.paperType)) return false;
+    seen.add(o.paperType);
+    return true;
+  });
+}
+
+/** Colour modes offered for a paper type. */
+export function colorModesFor(offers: KioskOffers | null, paperType: string): ColorMode[] {
+  return (offers?.options ?? []).filter((o) => o.paperType === paperType).map((o) => o.colorMode);
+}
+
 /**
- * Mirrors the backend's pricingService.calculatePrice. Without rates the page
- * count is still known, but the amounts are 0 and must not be shown.
+ * Bring a choice back inside what the kiosk offers. The paper falls back to the
+ * first one offered, colour to a mode that paper has, and double-sided and the
+ * copy count are limited by that offer. With no offers yet, settings are kept.
  */
-export function getPricing(settings: Settings, document: Document, rates: Rates | null): Pricing {
-  const pricePerPage = !rates ? 0 : settings.colorMode === 'color' ? rates.colorPerPage : rates.bwPerPage;
+export function fitSettings(settings: Settings, offers: KioskOffers | null): Settings {
+  const papers = paperChoices(offers);
+  if (papers.length === 0) return settings;
+
+  const paperType = papers.some((p) => p.paperType === settings.paperType) ? settings.paperType : papers[0].paperType;
+  const modes = colorModesFor(offers, paperType);
+  const colorMode = modes.includes(settings.colorMode) ? settings.colorMode : modes[0];
+  const offer = findOffer(offers, paperType, colorMode)!;
+
+  return {
+    ...settings,
+    paperType,
+    colorMode,
+    printSides: settings.printSides === 'double' && !offer.doubleSided ? 'single' : settings.printSides,
+    copies: Math.min(settings.copies, Math.max(1, offer.maxCopies)),
+  };
+}
+
+/**
+ * Mirrors the backend's pricingService.calculatePrice for the chosen offer.
+ * Without an offer the page count is still known, but the amounts are 0 and
+ * must not be shown.
+ */
+export function getPricing(settings: Settings, document: Document, offers: KioskOffers | null): Pricing {
+  const offer = findOffer(offers, settings.paperType, settings.colorMode);
+  const pricePerPage = offer?.pricePerPage ?? 0;
   let totalPages = document.pages;
 
   if (settings.pageRange === 'custom' && settings.customRange) {
@@ -158,7 +221,7 @@ export function getPricing(settings: Settings, document: Document, rates: Rates 
   return {
     basePrice: pricePerPage,
     totalPages: chargedPages,
-    total: Number(Math.max(chargedPages * pricePerPage, rates?.minCharge ?? 0).toFixed(2)),
+    total: offer ? Number(Math.max(chargedPages * pricePerPage, offers?.minCharge ?? 0).toFixed(2)) : 0,
   };
 }
 
@@ -178,11 +241,12 @@ function clearOrder(payment: Payment): Payment {
  */
 export function applySettings(prev: PrintJob, patch: Partial<Settings>): PrintJob {
   if (!shallowChanged(prev.settings, patch)) return prev;
-  const settings = { ...prev.settings, ...patch };
+  const settings = fitSettings({ ...prev.settings, ...patch }, prev.offers);
+  if (!shallowChanged(prev.settings, settings)) return prev;
   return {
     ...prev,
     settings,
-    pricing: getPricing(settings, prev.document, prev.rates),
+    pricing: getPricing(settings, prev.document, prev.offers),
     jobPricing: undefined,
     jobStale: prev.printJobId ? true : undefined,
     payment: clearOrder(prev.payment),
@@ -199,7 +263,7 @@ export function applyDocument(prev: PrintJob, patch: Partial<Document>): PrintJo
   return {
     ...prev,
     document,
-    pricing: getPricing(prev.settings, document, prev.rates),
+    pricing: getPricing(prev.settings, document, prev.offers),
     printJobId: undefined,
     jobPricing: undefined,
     jobStale: undefined,
@@ -238,13 +302,19 @@ export function fromStored(raw: string | null): PrintJob | null {
   try {
     const stored = JSON.parse(raw) as Partial<StoredPrintJob>;
     if (!stored || typeof stored !== 'object' || !stored.backendSessionId) return null;
+    // Jobs saved before paper types existed carried paperSize instead.
+    const legacy = stored.settings as (Partial<Settings> & { paperSize?: string }) | undefined;
+    const paperType =
+      legacy?.paperType ?? (legacy?.paperSize === 'letter' ? 'LETTER_PLAIN' : defaultPrintJob.settings.paperType);
+    const { paperSize: _legacySize, ...settingsRest } = (legacy ?? {}) as Partial<Settings> & { paperSize?: string };
     return {
       ...defaultPrintJob,
       ...stored,
       document: { ...defaultPrintJob.document, ...stored.document, file: null },
-      settings: { ...defaultPrintJob.settings, ...stored.settings },
+      settings: { ...defaultPrintJob.settings, ...settingsRest, paperType },
       pricing: { ...defaultPrintJob.pricing, ...stored.pricing },
-      rates: stored.rates ?? null,
+      // Offers are fetched again on load, so a saved copy is never trusted.
+      offers: null,
       payment: { ...defaultPrintJob.payment, ...stored.payment },
     } as PrintJob;
   } catch {

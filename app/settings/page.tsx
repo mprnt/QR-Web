@@ -5,22 +5,29 @@ import { useRouter } from 'next/navigation';
 import { usePrintJob } from '@/context/PrintJobContext';
 import { ProgressBar } from '@/components/ProgressBar';
 import { SessionTimer } from '@/components/SessionTimer';
-import { countPagesInRange } from '@/lib/jobState';
+import { colorModesFor, countPagesInRange, findOffer, paperChoices } from '@/lib/jobState';
 import { useEffect } from 'react';
+
+/** The most copies the customer can ask for, whatever the kiosk allows. */
+const COPY_CEILING = 10;
 
 interface SegmentedProps<T extends string> {
   label: string;
   value: T;
-  options: { value: T; label: string }[];
+  options: { value: T; label: string; disabled?: boolean }[];
   onChange: (value: T) => void;
+  hint?: string;
 }
 
-// Label on the left, compact toggle group on the right — one row per setting.
-function SegmentedRow<T extends string>({ label, value, options, onChange }: SegmentedProps<T>) {
+// Label on the left, compact toggle group on the right, one row per setting.
+function SegmentedRow<T extends string>({ label, value, options, onChange, hint }: SegmentedProps<T>) {
   return (
     <div className="flex items-center justify-between gap-3 py-2.5">
-      <span className="text-sm text-text-muted">{label}</span>
-      <div role="radiogroup" aria-label={label} className="flex p-1 rounded-xl bg-surface-secondary border border-border">
+      <div className="min-w-0">
+        <span className="block text-sm text-text-muted">{label}</span>
+        {hint && <span className="block text-xs text-text-muted/80">{hint}</span>}
+      </div>
+      <div role="radiogroup" aria-label={label} className="flex flex-shrink-0 p-1 rounded-xl bg-surface-secondary border border-border">
         {options.map((o) => {
           const selected = o.value === value;
           return (
@@ -29,8 +36,9 @@ function SegmentedRow<T extends string>({ label, value, options, onChange }: Seg
               type="button"
               role="radio"
               aria-checked={selected}
+              disabled={o.disabled}
               onClick={() => onChange(o.value)}
-              className={`px-3 py-1.5 rounded-lg text-sm font-semibold whitespace-nowrap transition-all ${
+              className={`px-3 py-1.5 rounded-lg text-sm font-semibold whitespace-nowrap transition-all disabled:cursor-not-allowed disabled:opacity-40 ${
                 selected ? 'bg-primary text-white shadow-sm' : 'text-text-muted hover:text-text'
               }`}
             >
@@ -45,10 +53,19 @@ function SegmentedRow<T extends string>({ label, value, options, onChange }: Seg
 
 export default function SettingsPage() {
   const router = useRouter();
-  const { printJob, updateSettings, hydrated } = usePrintJob();
-  const { settings, document, pricing, rates } = printJob;
+  const { printJob, updateSettings, hydrated, refreshOffers } = usePrintJob();
+  const { settings, document, pricing, offers } = printJob;
 
   const hasDocument = !!printJob.document.documentId;
+
+  // What this kiosk can print. Everything below is limited to it, so the
+  // customer is never offered a paper, colour or sides the printers cannot do.
+  const papers = paperChoices(offers);
+  const modes = colorModesFor(offers, settings.paperType);
+  const offer = findOffer(offers, settings.paperType, settings.colorMode);
+  const kioskUnavailable = !!offers && offers.options.length === 0;
+  const maxCopies = Math.min(COPY_CEILING, offer?.maxCopies ?? COPY_CEILING);
+  const priceKnown = !!offer;
 
   // A custom range must name at least one real page, or it would print nothing
   // (or silently everything). Pages past the end are ignored, and we say so.
@@ -56,7 +73,8 @@ export default function SettingsPage() {
   const typed = (settings.customRange ?? '').trim();
   const validPages = custom && typed ? countPagesInRange(typed, document.pages) : 0;
   const rangeInvalid = custom && validPages === 0;
-  const minChargeApplies = !!printJob.rates && !rangeInvalid && pricing.total > pricing.totalPages * pricing.basePrice + 0.001;
+  const minChargeApplies =
+    !!offers && priceKnown && !rangeInvalid && pricing.total > pricing.totalPages * pricing.basePrice + 0.001;
   const rangeHint = !custom
     ? null
     : !typed
@@ -73,14 +91,25 @@ export default function SettingsPage() {
     }
   }, [hydrated, hasDocument, router]);
 
+  // The kiosk can change what it offers, so check again before the customer chooses.
+  useEffect(() => {
+    if (hydrated) void refreshOffers();
+  }, [hydrated, refreshOffers]);
+
   if (!hasDocument) {
     return null;
   }
 
-  const colorOptions = [
-    { value: 'bw' as const, label: 'B&W', price: rates ? `${formatINR(rates.bwPerPage)} / page` : '…', swatch: 'bg-text' },
-    { value: 'color' as const, label: 'Colour', price: rates ? `${formatINR(rates.colorPerPage)} / page` : '…', swatch: 'bg-gradient-to-br from-amber-500 via-red-500 to-primary' },
-  ];
+  const colorOptions = (['bw', 'color'] as const).map((mode) => {
+    const modeOffer = findOffer(offers, settings.paperType, mode);
+    return {
+      value: mode,
+      label: mode === 'bw' ? 'B&W' : 'Colour',
+      available: modes.includes(mode),
+      price: modeOffer ? `${formatINR(modeOffer.pricePerPage)} / page` : offers ? 'Not on this paper' : '…',
+      swatch: mode === 'bw' ? 'bg-text' : 'bg-gradient-to-br from-amber-500 via-red-500 to-primary',
+    };
+  });
 
   return (
     <div className="min-h-screen bg-surface flex flex-col">
@@ -110,9 +139,45 @@ export default function SettingsPage() {
       {/* Settings */}
       <div className="flex-1 px-4 py-5 overflow-y-auto pb-52">
         <div className="max-w-2xl mx-auto animate-on-scroll">
-          {/* Colour mode */}
-          <div role="radiogroup" aria-label="Colour mode" className="grid grid-cols-2 gap-3 mb-3">
-            {colorOptions.map((o) => {
+          {kioskUnavailable && (
+            <div role="alert" className="mb-4 rounded-xl border border-warning/30 bg-warning/10 p-4 text-sm text-text">
+              <p className="font-semibold">This kiosk can&apos;t print right now.</p>
+              <p className="mt-1 text-text-muted">Please try another kiosk, or come back later.</p>
+            </div>
+          )}
+
+          {/* Paper: only the papers this kiosk has loaded */}
+          {papers.length > 0 && (
+            <div className="mb-3">
+              <span className="block text-sm text-text-muted mb-2">Paper</span>
+              <div role="radiogroup" aria-label="Paper" className="flex flex-wrap gap-2">
+                {papers.map((p) => {
+                  const selected = p.paperType === settings.paperType;
+                  return (
+                    <button
+                      key={p.paperType}
+                      type="button"
+                      role="radio"
+                      aria-checked={selected}
+                      onClick={() => updateSettings({ paperType: p.paperType })}
+                      className={`rounded-xl px-3.5 py-2 text-sm font-semibold transition-all ${
+                        selected
+                          ? 'border-2 border-primary bg-primary/10 text-text'
+                          : 'border border-border text-text-muted hover:border-primary/40'
+                      }`}
+                    >
+                      {p.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* Colour mode: only the modes the chosen paper offers. */}
+          {/* Only the colour modes this paper can do are shown. */}
+          <div role="radiogroup" aria-label="Colour mode" className={`grid gap-3 mb-3 ${colorOptions.filter((o) => o.available).length > 1 ? 'grid-cols-2' : 'grid-cols-1'}`}>
+            {colorOptions.filter((o) => o.available).map((o) => {
               const selected = settings.colorMode === o.value;
               return (
                 <button
@@ -138,7 +203,12 @@ export default function SettingsPage() {
           <div className="divide-y divide-border/60">
             {/* Copies */}
             <div className="flex items-center justify-between gap-3 py-2.5">
-              <span className="text-sm text-text-muted">Copies</span>
+              <div className="min-w-0">
+                <span className="block text-sm text-text-muted">Copies</span>
+                {maxCopies < COPY_CEILING && (
+                  <span className="block text-xs text-text-muted/80">Up to {maxCopies} on this paper</span>
+                )}
+              </div>
               <div className="flex items-center gap-3">
                 <button
                   type="button"
@@ -155,8 +225,8 @@ export default function SettingsPage() {
                 <button
                   type="button"
                   aria-label="More copies"
-                  onClick={() => updateSettings({ copies: Math.min(10, settings.copies + 1) })}
-                  disabled={settings.copies >= 10}
+                  onClick={() => updateSettings({ copies: Math.min(maxCopies, settings.copies + 1) })}
+                  disabled={settings.copies >= maxCopies}
                   className="w-9 h-9 rounded-lg border border-border text-lg font-bold text-text flex items-center justify-center hover:border-primary disabled:opacity-30"
                 >
                   +
@@ -197,16 +267,6 @@ export default function SettingsPage() {
             </div>
 
             <SegmentedRow
-              label="Paper size"
-              value={settings.paperSize}
-              options={[
-                { value: 'a4', label: 'A4' },
-                { value: 'letter', label: 'Letter' },
-              ]}
-              onChange={(paperSize) => updateSettings({ paperSize })}
-            />
-
-            <SegmentedRow
               label="Orientation"
               value={settings.orientation}
               options={[
@@ -221,7 +281,7 @@ export default function SettingsPage() {
               value={settings.printSides}
               options={[
                 { value: 'single', label: 'Single' },
-                { value: 'double', label: 'Double' },
+                ...(offer?.doubleSided ? [{ value: 'double' as const, label: 'Double' }] : []),
               ]}
               onChange={(printSides) => updateSettings({ printSides })}
             />
@@ -236,17 +296,27 @@ export default function SettingsPage() {
             <div>
               <div className="text-sm text-text-muted">Estimated cost</div>
               <div className="text-sm text-text-muted">
-                {rangeInvalid ? 'Choose pages to see the cost' : <>{pluralize(pricing.totalPages, 'page')}{rates && ` · ${formatINR(pricing.basePrice)}/page`}</>}
+                {kioskUnavailable
+                  ? 'Not available at this kiosk'
+                  : rangeInvalid
+                    ? 'Choose pages to see the cost'
+                    : offers && priceKnown
+                      ? <>{pluralize(pricing.totalPages, 'page')} · {formatINR(pricing.basePrice)}/page</>
+                      : offers
+                        ? 'Choose a paper and colour'
+                        : 'Loading prices…'}
               </div>
               <div className="text-xs text-text-muted">
-                {minChargeApplies && rates ? `Minimum charge ${formatINR(rates.minCharge)} applies` : null}
+                {minChargeApplies && offers ? `Minimum charge ${formatINR(offers.minCharge)} applies` : null}
               </div>
             </div>
-            <div className="text-2xl min-[360px]:text-3xl font-black text-primary">{rates && !rangeInvalid ? formatINR(pricing.total) : '—'}</div>
+            <div className="text-2xl min-[360px]:text-3xl font-black text-primary">
+              {priceKnown && !rangeInvalid ? formatINR(pricing.total) : '—'}
+            </div>
           </div>
           <button
             onClick={() => router.push('/review')}
-            disabled={rangeInvalid}
+            disabled={rangeInvalid || !priceKnown}
             className="w-full py-4 disabled:opacity-50 disabled:cursor-not-allowed bg-primary hover:bg-primary-dark text-white rounded-xl font-semibold transition-all flex items-center justify-center gap-2 shadow-lg shadow-primary/20 active:scale-[0.98]"
           >
             Continue to Review

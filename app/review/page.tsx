@@ -15,7 +15,7 @@ import {
   uploadDocument,
 } from '@/lib/api/client';
 import { ErrorCard } from '@/components/ErrorCard';
-import { needsJobSync, type JobPricing } from '@/lib/jobState';
+import { findOffer, needsJobSync, type JobPricing } from '@/lib/jobState';
 
 function toJobPricing(pricing: { pricePerPage: number; totalPages: number; totalAmount: number }): JobPricing {
   return {
@@ -27,7 +27,7 @@ function toJobPricing(pricing: { pricePerPage: number; totalPages: number; total
 
 export default function ReviewPage() {
   const router = useRouter();
-  const { printJob, hydrated, setPrintJobId, setBackendSession, updateDocument } = usePrintJob();
+  const { printJob, hydrated, setPrintJobId, setBackendSession, updateDocument, refreshOffers } = usePrintJob();
   const [syncError, setSyncError] = useState<string | null>(null);
   const [needsReupload, setNeedsReupload] = useState(false);
   const syncing = useRef(false);
@@ -35,6 +35,11 @@ export default function ReviewPage() {
 
   const hasDocument = !!printJob.document.documentId;
   const paid = printJob.payment.status === 'success';
+
+  // Check the kiosk still offers this choice before the price is confirmed.
+  useEffect(() => {
+    if (hydrated) void refreshOffers();
+  }, [hydrated, refreshOffers]);
 
   useEffect(() => {
     if (!hydrated) return;
@@ -55,13 +60,22 @@ export default function ReviewPage() {
     setSyncError(null);
     setNeedsReupload(false);
 
+    const chosen = findOffer(printJob.offers, printJob.settings.paperType, printJob.settings.colorMode);
+    if (!chosen) {
+      syncing.current = false;
+      setIsSyncing(false);
+      setSyncError('This choice is not available at this kiosk. Please go back and pick another.');
+      return;
+    }
+
     const settings: PrintSettings = {
+      paperType: printJob.settings.paperType,
       colorMode: printJob.settings.colorMode,
       copies: printJob.settings.copies,
       pageRange: printJob.settings.pageRange,
       customRange: printJob.settings.pageRange === 'custom' ? printJob.settings.customRange : undefined,
       printSides: printJob.settings.printSides,
-      paperSize: printJob.settings.paperSize,
+      paperSize: chosen.paperSize,
       orientation: printJob.settings.orientation,
     };
 
@@ -131,7 +145,7 @@ export default function ReviewPage() {
           ? printJob.settings.customRange
           : `All (${printJob.document.pages})`,
     },
-    { label: 'Paper Size', value: printJob.settings.paperSize.toUpperCase() },
+    { label: 'Paper', value: findOffer(printJob.offers, printJob.settings.paperType, printJob.settings.colorMode)?.label ?? printJob.settings.paperType },
     { label: 'Orientation', value: printJob.settings.orientation.charAt(0).toUpperCase() + printJob.settings.orientation.slice(1) },
     { label: 'Print Sides', value: printJob.settings.printSides === 'single' ? 'Single-Sided' : 'Double-Sided' },
   ];
@@ -218,7 +232,7 @@ export default function ReviewPage() {
             <div className="space-y-3">
               <div className="flex items-center justify-between py-2">
                 <span className="text-text-muted">Base Price per Page</span>
-                <span className="font-semibold text-text">{jobPricing ? formatINR(jobPricing.pricePerPage) : printJob.rates ? formatINR(printJob.pricing.basePrice) : '…'}</span>
+                <span className="font-semibold text-text">{jobPricing ? formatINR(jobPricing.pricePerPage) : printJob.offers ? formatINR(printJob.pricing.basePrice) : '…'}</span>
               </div>
               <div className="flex items-center justify-between py-2">
                 <span className="text-text-muted">Total Pages</span>
@@ -244,7 +258,7 @@ export default function ReviewPage() {
                         {isSyncing ? 'Confirming final price…' : 'Final price not confirmed yet'}
                       </span>
                     </span>
-                    <span className="text-2xl font-bold text-text-muted">{printJob.rates ? formatINR(printJob.pricing.total) : '…'}</span>
+                    <span className="text-2xl font-bold text-text-muted">{printJob.offers ? formatINR(printJob.pricing.total) : '…'}</span>
                   </>
                 )}
               </div>
