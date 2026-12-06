@@ -408,6 +408,26 @@ export interface SourceFile {
   fileType: string;
   sizeBytes: number;
   pageCount: number;
+  /** 'front' or 'back' when this photo is one side of an ID card; otherwise null. */
+  idCardSide: 'front' | 'back' | null;
+}
+
+export type SourceLayout =
+  | { layout: 'standard' }
+  | { layout: 'id_card'; frontId: string; backId: string };
+
+/**
+ * Sets how the files print. 'id_card' prints the front and back photos on one page,
+ * front on the left and back on the right. 'standard' prints each file in order.
+ */
+export async function setSourceLayout(sessionId: string, layout: SourceLayout): Promise<SourceFile[]> {
+  const response = await fetch(`${API_BASE_URL}/sessions/${sessionId}/sources/layout`, {
+    method: 'PUT',
+    headers: authHeaders(JSON_HEADERS),
+    body: JSON.stringify(layout),
+  });
+  const result = await handleResponse<{ data: { files: SourceFile[] } }>(response);
+  return result.data.files;
 }
 
 export interface SourceUploadResult {
@@ -508,6 +528,22 @@ export async function getSourcePreview(
   });
   const result = await handleResponse<{ data: { pageCount: number; pages: SourcePreviewPage[] } }>(response);
   return result.data;
+}
+
+export interface SourceThumbnail {
+  sourceId: string;
+  filename: string;
+  /** PNG as a data URL: the first page of the file. */
+  thumbnail: string;
+}
+
+/** The first page of each file, whatever the layout, so each photo can be shown. */
+export async function getSourceThumbnails(sessionId: string): Promise<SourceThumbnail[]> {
+  const response = await fetch(`${API_BASE_URL}/sessions/${sessionId}/sources/thumbnails`, {
+    headers: authHeaders(),
+  });
+  const result = await handleResponse<{ data: { files: SourceThumbnail[] } }>(response);
+  return result.data.files;
 }
 
 export { APIError };
