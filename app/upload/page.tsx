@@ -4,36 +4,30 @@ import { useRouter } from 'next/navigation';
 import { homeHref, usePrintJob } from '@/context/PrintJobContext';
 import { ProgressBar } from '@/components/ProgressBar';
 import { SessionTimer } from '@/components/SessionTimer';
+import { UploadProgress, type UploadingFile, type UploadStage } from '@/components/upload/UploadProgress';
 import { useEffect, useRef, useState } from 'react';
 import { getSourcePreview, listSources, uploadSources, type SourceUploadResult } from '@/lib/api/client';
-import { formatBytes, pluralize } from '@/lib/format';
-import {
-  MAX_ATTEMPTS,
-  PARALLEL_UPLOADS,
-  bytesPerSecond,
-  runPool,
-  secondsLeft,
-  shrinkForPrint,
-  withRetries,
-} from '@/lib/uploadQueue';
+import { pagesToPrint } from '@/lib/sourceLayout';
+import { MAX_ATTEMPTS, PARALLEL_UPLOADS, runPool, shrinkForPrint, withRetries } from '@/lib/uploadQueue';
 
 const MAX_FILES = 10;
 const MAX_FILE_BYTES = 25 * 1024 * 1024;
 const VALID_TYPES = ['application/pdf', 'image/png', 'image/jpeg', 'image/jpg'];
 
-/** What is being sent right now, shown on the progress panel. */
-interface Sending {
-  names: string[];
-  totalBytes: number;
-  sentBytes: number;
-  startedAt: number;
-  /** A short line about what is happening, such as a retry. */
-  note: string | null;
-}
-
 interface FileProblem {
   filename: string;
   message: string;
+}
+
+/** The whole upload, as the progress panel shows it. */
+interface Progress {
+  stage: UploadStage;
+  files: UploadingFile[];
+  totalBytes: number;
+  /** Set when the bytes start to move. */
+  sendingStartedAt: number | null;
+  startedAt: number;
+  note: string | null;
 }
 
 /** Checks a file on this device before sending it. The server checks it again. */
@@ -48,115 +42,26 @@ function localProblem(file: File): string | null {
   return null;
 }
 
-function formatDuration(totalSeconds: number): string {
-  const m = Math.floor(totalSeconds / 60);
-  const s = totalSeconds % 60;
-  return m > 0 ? `${m}m ${String(s).padStart(2, '0')}s` : `${s}s`;
-}
-
-/** Shows what is being sent, how fast, how long it will take, and what happens next. */
-function UploadProgress({ sending, now }: { sending: Sending; now: number }) {
-  const elapsedMs = Math.max(0, now - sending.startedAt);
-  const percent = sending.totalBytes > 0 ? Math.min(100, Math.round((sending.sentBytes / sending.totalBytes) * 100)) : 0;
-  const speed = bytesPerSecond(sending.sentBytes, elapsedMs);
-  const left = secondsLeft(sending.sentBytes, sending.totalBytes, elapsedMs);
-  const slow = speed !== null && elapsedMs > 5000 && speed < 150 * 1024;
-  const done = percent >= 100;
-  const shown = sending.names.slice(0, 4);
-  const hidden = sending.names.length - shown.length;
-
-  return (
-    <div className="w-full space-y-4 text-left" role="status" aria-live="polite">
-      <div>
-        <p className="text-lg font-bold text-text">
-          {done ? 'Checking your files…' : `Sending ${pluralize(sending.names.length, 'file')}…`}
-        </p>
-        <p className="text-sm text-text-muted">
-          {done ? 'Almost there. Large files can take a moment to check.' : 'Keep this page open until the upload finishes.'}
-        </p>
-      </div>
-
-      {sending.note && (
-        <p className="rounded-lg bg-warning/10 px-3 py-2 text-sm text-text">{sending.note}</p>
-      )}
-
-      <div>
-        <div
-          role="progressbar"
-          aria-label="Upload progress"
-          aria-valuemin={0}
-          aria-valuemax={100}
-          aria-valuenow={percent}
-          className="h-3 w-full overflow-hidden rounded-full bg-border"
-        >
-          <div
-            className={`h-full rounded-full bg-primary transition-[width] duration-300 ${done ? 'animate-pulse' : ''}`}
-            style={{ width: `${percent}%` }}
-          />
-        </div>
-        <div className="mt-2 flex justify-between text-sm text-text-muted">
-          <span>
-            {formatBytes(sending.sentBytes)} of {formatBytes(sending.totalBytes)}
-          </span>
-          <span className="font-semibold text-text">{percent}%</span>
-        </div>
-      </div>
-
-      <dl className="grid grid-cols-3 gap-2 text-center text-sm">
-        <div className="rounded-lg bg-surface-secondary p-2">
-          <dt className="text-xs text-text-muted">Time so far</dt>
-          <dd className="font-semibold text-text">{formatDuration(Math.floor(elapsedMs / 1000))}</dd>
-        </div>
-        <div className="rounded-lg bg-surface-secondary p-2">
-          <dt className="text-xs text-text-muted">Speed</dt>
-          <dd className="font-semibold text-text">{speed ? `${formatBytes(speed)}/s` : '…'}</dd>
-        </div>
-        <div className="rounded-lg bg-surface-secondary p-2">
-          <dt className="text-xs text-text-muted">Time left</dt>
-          <dd className="font-semibold text-text">
-            {done ? 'Almost done' : left === null ? 'Working it out…' : `About ${formatDuration(left)}`}
-          </dd>
-        </div>
-      </dl>
-
-      {slow && (
-        <p className="text-sm text-text-muted">
-          Your connection is slow right now. It is still sending, so keep this page open. Moving closer to your router can help.
-        </p>
-      )}
-
-      <ul className="space-y-1 text-sm text-text-muted">
-        {shown.map((name, i) => (
-          <li key={`${name}-${i}`} className="truncate">
-            {name}
-          </li>
-        ))}
-        {hidden > 0 && <li>and {hidden} more</li>}
-      </ul>
-    </div>
-  );
-}
-
 export default function UploadPage() {
   const router = useRouter();
   const { updateDocument, printJob, hydrated } = usePrintJob();
   const sessionId = printJob.backendSessionId;
   const [isDragging, setIsDragging] = useState(false);
-  const [uploading, setUploading] = useState(false);
-  const [sending, setSending] = useState<Sending | null>(null);
+  const [progress, setProgress] = useState<Progress | null>(null);
   const [now, setNow] = useState(() => Date.now());
-
-  // Refreshes the time and speed on screen while files are being sent.
-  useEffect(() => {
-    if (!uploading) return;
-    const timer = setInterval(() => setNow(Date.now()), 500);
-    return () => clearInterval(timer);
-  }, [uploading]);
+  const uploading = progress !== null;
   const [addedCount, setAddedCount] = useState(0);
   const [addedPages, setAddedPages] = useState(0);
   const [problems, setProblems] = useState<FileProblem[]>([]);
   const [offline, setOffline] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  // Keeps the timer on screen moving while files are going up. It never resets.
+  useEffect(() => {
+    if (!uploading) return;
+    const timer = setInterval(() => setNow(Date.now()), 250);
+    return () => clearInterval(timer);
+  }, [uploading]);
 
   // Uploading needs a real backend session; without one, go back and get one.
   useEffect(() => {
@@ -175,7 +80,7 @@ export default function UploadPage() {
     listSources(sessionId)
       .then((files) => {
         setAddedCount(files.length);
-        setAddedPages(files.reduce((sum, f) => sum + f.pageCount, 0));
+        setAddedPages(pagesToPrint(files));
       })
       .catch(() => {
         // Nothing added yet, or the session is unreachable. The next upload will say so.
@@ -216,49 +121,83 @@ export default function UploadPage() {
       return;
     }
 
-    setUploading(true);
-    setSending({ names: ready.map((f) => f.name), totalBytes: 0, sentBytes: 0, startedAt: Date.now(), note: 'Getting your photos ready…' });
+    // The clock starts now, and is not restarted when the bytes start to move.
+    const startedAt = Date.now();
+    setNow(startedAt);
+    setProgress({
+      stage: 'preparing',
+      files: ready.map((f) => ({ name: f.name, size: f.size, sent: 0, status: 'waiting' })),
+      totalBytes: ready.reduce((sum, f) => sum + f.size, 0),
+      sendingStartedAt: null,
+      startedAt,
+      note: null,
+    });
+
+    const patchFile = (index: number, patch: Partial<UploadingFile>) =>
+      setProgress((prev) => {
+        if (!prev) return prev;
+        const files = prev.files.map((f, i) => (i === index ? { ...f, ...patch } : f));
+        return { ...prev, files };
+      });
+
     try {
       // Large photos are made print-sized first, so less is sent over the connection.
       const prepared = await Promise.all(ready.map((file) => shrinkForPrint(file)));
       const totalBytes = prepared.reduce((sum, f) => sum + f.size, 0);
-      const startedAt = Date.now();
-      setSending({ names: ready.map((f) => f.name), totalBytes, sentBytes: 0, startedAt, note: null });
+      setProgress((prev) =>
+        prev
+          ? {
+              ...prev,
+              stage: 'sending',
+              totalBytes,
+              sendingStartedAt: Date.now(),
+              files: prev.files.map((f, i) => ({ ...f, size: prepared[i].size })),
+            }
+          : prev
+      );
 
       // Each file goes as its own request, a few at a time. A dropped file retries alone.
+      // A file's sent bytes only ever grow, so the bar never moves backwards.
       const sentPerFile = new Array<number>(prepared.length).fill(0);
-      const publish = () => {
-        const sentBytes = sentPerFile.reduce((sum, n) => sum + n, 0);
-        setSending((prev) => (prev ? { ...prev, sentBytes } : prev));
+      const publish = (index: number, sent: number) => {
+        sentPerFile[index] = Math.max(sentPerFile[index], sent);
+        const sentTotal = sentPerFile.reduce((sum, n) => sum + n, 0);
+        setProgress((prev) => {
+          if (!prev) return prev;
+          const files = prev.files.map((f, i) => (i === index ? { ...f, sent: sentPerFile[index] } : f));
+          // Every byte has left the phone: the server is checking what arrived.
+          const allSent = sentTotal >= prev.totalBytes && prev.totalBytes > 0;
+          return { ...prev, files, stage: allSent ? 'checking' : prev.stage };
+        });
       };
 
       const outcomes = await runPool(prepared, PARALLEL_UPLOADS, (file, index) =>
         withRetries(
           async () => {
-            sentPerFile[index] = 0;
-            return uploadSources(sessionId, [file], (fraction) => {
-              sentPerFile[index] = fraction * file.size;
-              publish();
-            });
+            patchFile(index, { status: 'sending' });
+            return uploadSources(sessionId, [file], (fraction) => publish(index, fraction * file.size));
           },
           (nextAttempt) => {
-            sentPerFile[index] = 0;
-            publish();
-            setSending((prev) =>
+            patchFile(index, { status: 'sending' });
+            setProgress((prev) =>
               prev ? { ...prev, note: `The connection dropped. Sending ${file.name} again (try ${nextAttempt} of ${MAX_ATTEMPTS}).` } : prev
             );
           }
         ).then(
           (response) => {
-            // This file is through, so an earlier retry note no longer applies.
-            setSending((prev) => (prev ? { ...prev, note: null } : prev));
+            publish(index, file.size);
+            patchFile(index, { status: 'done', sent: file.size });
+            setProgress((prev) => (prev ? { ...prev, note: null } : prev));
             return { ok: true as const, results: response.results };
           },
-          (error: unknown) => ({ ok: false as const, file, error })
+          (error: unknown) => {
+            patchFile(index, { status: 'failed' });
+            return { ok: false as const, file, error };
+          }
         )
       );
 
-      setSending((prev) => (prev ? { ...prev, note: null } : prev));
+      setProgress((prev) => (prev ? { ...prev, stage: 'checking', note: null } : prev));
 
       const failures: FileProblem[] = outcomes
         .filter((o): o is { ok: false; file: File; error: unknown } => !o.ok)
@@ -278,7 +217,7 @@ export default function UploadPage() {
         // Build the preview now, while the customer reads the list, so the next screen is ready.
         getSourcePreview(sessionId).catch(() => {});
         const files = await listSources(sessionId);
-        const pages = files.reduce((sum, f) => sum + f.pageCount, 0);
+        const pages = pagesToPrint(files);
         const bytes = files.reduce((sum, f) => sum + f.sizeBytes, 0);
         setAddedCount(files.length);
         setAddedPages(pages);
@@ -301,8 +240,7 @@ export default function UploadPage() {
         },
       ]);
     } finally {
-      setUploading(false);
-      setSending(null);
+      setProgress(null);
     }
   };
 
@@ -348,7 +286,7 @@ export default function UploadPage() {
 
       {/* Upload Zone */}
       <div className="flex-1 p-4 flex items-center justify-center">
-        <div className="max-w-2xl w-full animate-on-scroll-scale space-y-4">
+        <div className="max-w-2xl w-full space-y-4">
           {offline && (
             <div className="rounded-xl border border-border bg-surface-secondary p-4 text-sm text-text">
               <p className="font-semibold">You&apos;re offline</p>
@@ -386,14 +324,25 @@ export default function UploadPage() {
             }}
             onDragLeave={() => setIsDragging(false)}
             onDrop={handleDrop}
-            className={`border-3 border-dashed rounded-2xl p-6 text-center transition-all duration-200 min-h-[18rem] flex flex-col items-center justify-center ${
+            className={`rounded-2xl border-2 border-dashed p-6 min-h-[18rem] flex flex-col items-center justify-center text-center transition-[border-color,background-color,box-shadow] duration-200 ${
               isDragging
                 ? 'border-primary bg-primary/5 shadow-lg shadow-primary/10'
                 : 'border-border bg-surface-secondary'
             }`}
           >
-            {uploading && sending ? (
-              <UploadProgress sending={sending} now={now} />
+            {progress ? (
+              <div className="w-full">
+                <UploadProgress
+                  stage={progress.stage}
+                  files={progress.files}
+                  totalBytes={progress.totalBytes}
+                  sentBytes={progress.files.reduce((sum, f) => sum + f.sent, 0)}
+                  startedAt={progress.startedAt}
+                  sendingStartedAt={progress.sendingStartedAt}
+                  now={now}
+                  note={progress.note}
+                />
+              </div>
             ) : (
               <>
                 <div className="inline-flex items-center justify-center w-16 h-16 bg-primary/10 rounded-2xl mb-4">
