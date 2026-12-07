@@ -16,7 +16,7 @@ import {
 } from '@/lib/api/client';
 import { ErrorCard } from '@/components/ErrorCard';
 import { findOffer, needsJobSync, type JobPricing } from '@/lib/jobState';
-import { LoadingDots, Shimmer } from '@/components/LoadingScene';
+import { PriceConfirm } from '@/components/review/PriceConfirm';
 
 function toJobPricing(pricing: { pricePerPage: number; totalPages: number; totalAmount: number }): JobPricing {
   return {
@@ -248,29 +248,14 @@ export default function ReviewPage() {
                   <span className="font-semibold text-text">{formatINR(jobPricing.totalAmount)}</span>
                 </div>
               )}
-              <div className="flex items-center justify-between py-3 border-t-2 border-border">
-                {jobPricing ? (
-                  <>
-                    <span className="text-lg font-bold text-text">Total Cost</span>
-                    <span className="text-2xl font-bold text-primary">{formatINR(jobPricing.totalAmount)}</span>
-                  </>
-                ) : (
-                  <>
-                    <span className="text-lg font-bold text-text">
-                      Estimated Cost
-                      <span className="block text-xs font-normal text-text-muted">
-                        {isSyncing ? (
-                          <span className="inline-flex items-center gap-2">Confirming final price <LoadingDots /></span>
-                        ) : (
-                          'Final price not confirmed yet'
-                        )}
-                      </span>
-                    </span>
-                    <span className="text-2xl font-bold text-text-muted">
-                      {isSyncing ? <Shimmer className="h-7 w-20" /> : printJob.offers ? formatINR(printJob.pricing.total) : <Shimmer className="h-7 w-20" />}
-                    </span>
-                  </>
-                )}
+              <div className="border-t-2 border-border pt-5">
+                <PriceConfirm
+                  syncing={isSyncing}
+                  total={jobPricing ? jobPricing.totalAmount : null}
+                  pricePerPage={jobPricing ? jobPricing.pricePerPage : null}
+                  pages={jobPricing ? jobPricing.totalPages : printJob.pricing.totalPages}
+                  copies={printJob.settings.copies}
+                />
               </div>
               {syncError && (
                 <ErrorCard
