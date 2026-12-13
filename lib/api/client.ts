@@ -95,7 +95,7 @@ export async function getSession(sessionId: string): Promise<GetSessionResponse[
 export async function getKioskOffers(kioskId: string): Promise<KioskOffers> {
   const response = await fetch(`${API_BASE_URL}/public/options?kioskId=${encodeURIComponent(kioskId)}`);
   const result = await handleResponse<{ status: string; data: KioskOffers }>(response);
-  return { minCharge: result.data.minCharge, options: result.data.options ?? [] };
+  return { minCharge: result.data.minCharge, options: result.data.options ?? [], cash: result.data.cash };
 }
 
 // ==================== DOCUMENT ENDPOINTS ====================
@@ -547,3 +547,42 @@ export async function getSourceThumbnails(sessionId: string): Promise<SourceThum
 }
 
 export { APIError };
+
+// ==================== CASH AT THE COUNTER ====================
+
+export interface CreateCashOrderResponse {
+  status: string;
+  data: {
+    orderId: string;
+    orderCode: string;
+    amount: number;
+    status: string;
+    expiresAt: string;
+    pages: number;
+    copies: number;
+    kioskId: string;
+    kioskName: string | null;
+  };
+}
+
+/** Ask to pay cash at the counter. The shop staff confirm it with the order code. */
+export async function createCashOrder(
+  jobId: string
+): Promise<CreateCashOrderResponse['data']> {
+  const response = await fetch(`${API_BASE_URL}/print-jobs/${jobId}/payment/cash`, {
+    method: 'POST',
+    headers: authHeaders(),
+  });
+  const result = await handleResponse<CreateCashOrderResponse>(response);
+  return result.data;
+}
+
+/** Leave the cash wait (the customer pays online instead). Harmless if already closed. */
+export async function cancelCashOrder(orderId: string): Promise<{ status: string }> {
+  const response = await fetch(`${API_BASE_URL}/payment/order/${orderId}/cancel`, {
+    method: 'POST',
+    headers: authHeaders(),
+  });
+  const result = await handleResponse<{ status: string; data: { status: string } }>(response);
+  return { status: result.data.status };
+}

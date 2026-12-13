@@ -50,6 +50,8 @@ export interface Offer {
 export interface KioskOffers {
   minCharge: number;
   options: Offer[];
+  /** Whether the shop takes cash at the counter, and the most one order may be for. */
+  cash?: { enabled: boolean; maxAmount: number };
 }
 
 /** Phone-side estimate. Only ever shown labelled as an estimate. */
@@ -75,7 +77,9 @@ export interface PaymentOrder {
 }
 
 export interface Payment {
-  method?: 'upi' | 'card' | 'wallet';
+  method?: 'upi' | 'card' | 'wallet' | 'cash';
+  /** A cash order waiting for the shop to approve it at the counter. */
+  cashOrder?: { orderId: string; orderCode: string; expiresAt: string };
   transactionId?: string;
   status: 'pending' | 'processing' | 'success' | 'failed';
   orderId?: string;
