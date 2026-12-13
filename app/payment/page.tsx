@@ -10,6 +10,7 @@ import { SupportBlock } from '@/components/SupportBlock';
 import { useCallback, useEffect, useState } from 'react';
 import {
   APIError,
+  createCashOrder,
   createPaymentOrder,
   getPaymentOrderStatus,
   simulatePaymentSuccess,
@@ -17,6 +18,7 @@ import {
 } from '@/lib/api/client';
 import { chargedAmount, needsJobSync, type PaymentOrder } from '@/lib/jobState';
 import { LoadingDots, LoadingScene } from '@/components/LoadingScene';
+import { CashWaiting } from '@/components/CashWaiting';
 
 export default function PaymentPage() {
   const router = useRouter();
@@ -26,6 +28,8 @@ export default function PaymentPage() {
   // Razorpay has closed with a payment and we are verifying it. Without this the
   // pay screen (still saying "Opening payment…") showed again until the redirect.
   const [confirming, setConfirming] = useState(false);
+  // Which way the customer will pay. Cash is only offered when the shop takes it.
+  const [choice, setChoice] = useState<'online' | 'cash'>('online');
 
   const hasDocument = !!printJob.document.documentId;
   const paid = printJob.payment.status === 'success';
@@ -34,6 +38,20 @@ export default function PaymentPage() {
   const orderId = printJob.payment.order?.orderId;
 
   const mismatch = !!printJob.payment.amountMismatch;
+  const cashOffer = printJob.offers?.cash;
+  const cashAllowed =
+    !!cashOffer?.enabled && amount !== null && amount > 0 && amount <= cashOffer.maxAmount;
+  const cashOrder = printJob.payment.cashOrder;
+  const cashWaiting = printJob.payment.method === 'cash' && !!cashOrder && !paid;
+  // The chooser may be hidden again if the total changes; then pay online.
+  const payCash = cashAllowed && choice === 'cash';
+
+  /** Customer leaves the cash wait; the next pay attempt starts a normal online order. */
+  const onPayOnline = useCallback(() => {
+    setError(null);
+    setChoice('online');
+    updatePayment({ method: undefined, cashOrder: undefined, status: 'pending' });
+  }, [updatePayment]);
 
   /** Money taken, job not queued (409 AMOUNT_MISMATCH): never show "paid", never invite a second payment. */
   const markMismatch = useCallback(() => {
@@ -51,6 +69,11 @@ export default function PaymentPage() {
     },
     [router, updatePayment, updateStatus]
   );
+
+  // The shop approved the cash. Stable, so the waiting screen does not re-poll on every render.
+  const onCashPaid = useCallback(() => {
+    markPaid(printJob.payment.paymentId || printJob.payment.cashOrder?.orderId);
+  }, [markPaid, printJob.payment.paymentId, printJob.payment.cashOrder?.orderId]);
 
   useEffect(() => {
     router.prefetch('/processing');
@@ -121,6 +144,19 @@ export default function PaymentPage() {
     );
   }
 
+  if (cashWaiting && cashOrder && amount !== null) {
+    return (
+      <CashWaiting
+        orderId={cashOrder.orderId}
+        orderCode={cashOrder.orderCode}
+        amount={amount}
+        expiresAt={cashOrder.expiresAt}
+        onPaid={onCashPaid}
+        onPayOnline={onPayOnline}
+      />
+    );
+  }
+
   if (!hasDocument || !jobReady || amount === null) {
     return null;
   }
@@ -146,6 +182,35 @@ export default function PaymentPage() {
     setProcessing(false);
     setError(message);
     updatePayment({ status: 'pending' });
+  };
+
+  /** Ask the shop to take cash. Shows the order code on the next render. */
+  const handleCash = async () => {
+    if (!printJob.printJobId) {
+      setError('This print job is no longer available. Please go back and set it up again.');
+      return;
+    }
+    setProcessing(true);
+    setError(null);
+    try {
+      const created = await createCashOrder(printJob.printJobId);
+      updatePayment({
+        method: 'cash',
+        cashOrder: {
+          orderId: created.orderId,
+          orderCode: created.orderCode,
+          expiresAt: created.expiresAt,
+        },
+      });
+    } catch (err) {
+      setError(
+        err instanceof APIError
+          ? err.message
+          : 'Could not get a cash code just now. Please try again, or pay online.'
+      );
+    } finally {
+      setProcessing(false);
+    }
   };
 
   const handlePayment = async () => {
@@ -387,11 +452,62 @@ export default function PaymentPage() {
             />
           )}
 
+          {/* Cash is offered only when this shop takes it and the total is under its limit. */}
+          {cashAllowed && (
+            <div className="grid gap-3 animate-on-scroll" role="radiogroup" aria-label="How do you want to pay?">
+              {[
+                { value: 'online' as const, title: 'Pay online', hint: 'UPI, card, net banking or wallet' },
+                { value: 'cash' as const, title: 'Pay cash at the counter', hint: 'Get a code and pay the shop staff' },
+              ].map((opt) => {
+                const selected = (payCash ? 'cash' : 'online') === opt.value;
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    role="radio"
+                    aria-checked={selected}
+                    disabled={processing}
+                    onClick={() => {
+                      setChoice(opt.value);
+                      setError(null);
+                    }}
+                    className={`text-left rounded-xl border-2 p-4 transition-colors disabled:opacity-50 ${
+                      selected ? 'border-primary bg-primary/5' : 'border-border bg-surface-secondary'
+                    }`}
+                  >
+                    <div className="font-semibold text-text">{opt.title}</div>
+                    <div className="text-sm text-text-muted">{opt.hint}</div>
+                  </button>
+                );
+              })}
+            </div>
+          )}
           {/* What happens next.
               A UPI / Card / Wallet chooser used to sit here. It was removed:
               Razorpay's own window already offers all of those and more, the
               selection was never passed to the gateway, and it forced an extra
               tap that changed nothing about the payment. */}
+          {payCash ? (
+            <div className="animate-on-scroll" style={{ animationDelay: '0.05s' }}>
+              <div className="bg-surface-secondary border border-border rounded-xl p-6">
+                <h2 className="text-lg font-bold text-text mb-3">How cash payment works</h2>
+                <ol className="space-y-3 text-sm text-text-muted">
+                  <li className="flex gap-3">
+                    <span className="w-6 h-6 rounded-full bg-primary/10 text-primary font-bold flex items-center justify-center flex-shrink-0 text-xs">1</span>
+                    <span>Tap <span className="font-semibold text-text">Get cash code</span> and show the code to the shop staff.</span>
+                  </li>
+                  <li className="flex gap-3">
+                    <span className="w-6 h-6 rounded-full bg-primary/10 text-primary font-bold flex items-center justify-center flex-shrink-0 text-xs">2</span>
+                    <span>Pay <span className="font-semibold text-text">{formatINR(amount)}</span> in cash to the staff.</span>
+                  </li>
+                  <li className="flex gap-3">
+                    <span className="w-6 h-6 rounded-full bg-primary/10 text-primary font-bold flex items-center justify-center flex-shrink-0 text-xs">3</span>
+                    <span>They confirm on their screen, and your document prints.</span>
+                  </li>
+                </ol>
+              </div>
+            </div>
+          ) : (
           <div className="animate-on-scroll" style={{ animationDelay: '0.05s' }}>
             <div className="bg-surface-secondary border border-border rounded-xl p-6">
               <h2 className="text-lg font-bold text-text mb-3">How payment works</h2>
@@ -421,6 +537,7 @@ export default function PaymentPage() {
               </ol>
             </div>
           </div>
+          )}
 
           {/* Security */}
           <div
@@ -461,7 +578,7 @@ export default function PaymentPage() {
       <div className="fixed bottom-0 left-0 right-0 bg-surface border-t border-border px-4 pt-3 pb-[max(1rem,env(safe-area-inset-bottom))] shadow-lg">
         <div className="max-w-2xl mx-auto">
           <button
-            onClick={handlePayment}
+            onClick={payCash ? handleCash : handlePayment}
             disabled={processing || mismatch}
             className="w-full py-4 bg-primary hover:bg-primary-dark text-white rounded-xl font-bold text-lg transition-all disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2 shadow-lg shadow-primary/20 active:scale-[0.98]"
           >
@@ -487,7 +604,11 @@ export default function PaymentPage() {
             ) : (
               <>
                 {/* After an unconfirmed payment, "Pay" would invite a second payment. */}
-                {error && printJob.payment.paymentId ? 'Check payment status' : `Pay ${formatINR(amount)}`}
+                {payCash
+                  ? 'Get cash code'
+                  : error && printJob.payment.paymentId
+                    ? 'Check payment status'
+                    : `Pay ${formatINR(amount)}`}
                 <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <path
                     strokeLinecap="round"
