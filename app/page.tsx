@@ -9,6 +9,7 @@ import Link from 'next/link';
 import { MprntLogo } from '@/components/MprntLogo';
 import { useOnline } from '@/components/OfflineBanner';
 import { LoadingDots } from '@/components/LoadingScene';
+import { canReuseSession } from '@/lib/jobState';
 
 function LandingPageContent() {
   const router = useRouter();
@@ -17,12 +18,6 @@ function LandingPageContent() {
   const { printJob, hydrated, setBackendSession, setKiosk, resetJob } = usePrintJob();
   const sessionRequestInFlight = useRef(false);
   const [sessionReady, setSessionReady] = useState(false);
-  const [kioskInfo, setKioskInfo] = useState<{
-    kioskId: string;
-    location: string;
-    capabilities: any;
-    status: string;
-  } | null>(null);
   const [error, setError] = useState<string | null>(null);
   // A bad kiosk code will not work on retry, so only other failures offer one.
   const [kioskUnknown, setKioskUnknown] = useState(false);
@@ -36,13 +31,15 @@ function LandingPageContent() {
   // opening a second one. A session for a different kiosk is not reused.
   const online = useOnline();
   const [transient, setTransient] = useState(false);
-  const sameKioskSession = !!printJob.backendSessionId && printJob.kioskId === kioskIdParam;
+  // Reuse the saved session only while it is still running (see canReuseSession).
+  // An expired one is replaced, instead of carrying a dead timer to the upload screen.
+  const reusable = canReuseSession(printJob, kioskIdParam, Date.now());
 
   useEffect(() => {
     if (!kioskIdParam || !hydrated) return;
-    if (sameKioskSession || sessionRequestInFlight.current) {
+    if (reusable || sessionRequestInFlight.current) {
       // Session already exists
-      if (sameKioskSession) setSessionReady(true);
+      if (reusable) setSessionReady(true);
       return;
     }
 
@@ -66,8 +63,8 @@ function LandingPageContent() {
         }
         resetJob();
         setKiosk(kioskId);
-        setBackendSession(response.data.sessionId, response.data.expiresAt, response.data.sessionToken);
-        setKioskInfo(response.data.kioskInfo);
+        const { name, location } = response.data.kioskInfo;
+        setBackendSession(response.data.sessionId, response.data.expiresAt, response.data.sessionToken, { name, location });
         setSessionReady(true);
         console.log('✓ Backend session created:', response.data.sessionId);
       } catch (err: unknown) {
@@ -79,9 +76,9 @@ function LandingPageContent() {
         setPrinterOffline(err instanceof APIError && err.code === 'PRINTER_OFFLINE');
         setError(
           unknown
-            ? 'This kiosk code is not recognised. Please scan the QR code on the kiosk again.'
+            ? 'This printer code is not recognised. Please scan the QR code on the printer again.'
             : err instanceof APIError && err.code === 'PRINTER_OFFLINE'
-              ? "This kiosk's printer is offline right now, so you can't print here. Please try again later or use another kiosk."
+              ? "This printer is offline right now, so you can't print here. Please try again later or use another printer."
               : err instanceof Error && err.message
                 ? err.message
                 : 'Failed to connect to printer. Please try scanning again.',
@@ -90,7 +87,7 @@ function LandingPageContent() {
     }
 
     initSession(kioskIdParam);
-  }, [kioskIdParam, hydrated, sameKioskSession, attempt, setKiosk, setBackendSession, resetJob]);
+  }, [kioskIdParam, hydrated, reusable, attempt, setKiosk, setBackendSession, resetJob]);
 
   // The connection came back while the error screen was up: try again for them.
   const wasOnline = useRef(true);
@@ -129,7 +126,7 @@ function LandingPageContent() {
             </div>
             <h2 className="text-xl font-bold text-text mb-2">Scan to Start</h2>
             <p className="text-text-muted">
-              Scan the QR code on any MPRNT kiosk to begin printing your documents instantly.
+              Scan the QR code on any MPRNT printer to begin printing your documents instantly.
             </p>
           </div>
 
@@ -160,7 +157,7 @@ function LandingPageContent() {
             </svg>
           </div>
           <h1 className="text-2xl font-black text-text mb-3">
-            {kioskUnknown ? 'Kiosk not found' : printerOffline ? 'Printer offline' : online ? 'Connection failed' : "You're offline"}
+            {kioskUnknown ? 'Printer not found' : printerOffline ? 'Printer offline' : online ? 'Connection failed' : "You're offline"}
           </h1>
           <p className="text-text-muted mb-6">{error}</p>
           {!kioskUnknown && (
@@ -208,10 +205,19 @@ function LandingPageContent() {
               </div>
               <div className="min-w-0 flex-1 text-left">
                 {/* Long codes wrap (max two lines) instead of stretching the card. */}
-                <h3 className="line-clamp-2 break-all text-lg font-bold leading-snug text-text" title={kioskIdParam}>Kiosk {kioskIdParam}</h3>
+                {/* The name is what the shop labels the printer with. The ID is the code on
+                    its tag, so the customer can match this screen to the right machine. */}
+                <h3 className="line-clamp-2 break-words text-lg font-bold leading-snug text-text">
+                  {printJob.printer?.name || <span className="break-all">Printer {kioskIdParam}</span>}
+                </h3>
                 <p className="line-clamp-2 text-sm text-text-muted">
-                  {kioskInfo?.location || 'Self-service printer'}
+                  {printJob.printer?.location || 'Self-service printer'}
                 </p>
+                {printJob.printer?.name && (
+                  <p className="mt-1 text-xs font-semibold text-text-muted">
+                    Printer ID <span className="font-mono text-text">{kioskIdParam}</span>
+                  </p>
+                )}
                 <div className={`mt-2 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold ${
                 sessionReady
                   ? 'bg-success/10 text-success'

@@ -16,6 +16,7 @@ import {
   type Payment,
   type Pricing,
   type PrintJob,
+  type PrinterInfo,
   type Settings,
 } from '@/lib/jobState';
 import { getKioskOffers, getSession, setSessionToken } from '@/lib/api/client';
@@ -36,7 +37,7 @@ interface PrintJobContextType {
   updateStatus: (status: PrintJob['status']) => void;
   calculatePrice: () => void;
   resetJob: () => void;
-  setBackendSession: (sessionId: string, expiresAt: string, sessionToken?: string) => void;
+  setBackendSession: (sessionId: string, expiresAt: string, sessionToken?: string, printer?: PrinterInfo) => void;
   setPrintJobId: (printJobId: string, pricing?: JobPricing) => void;
   setKiosk: (kioskId: string) => void;
 }
@@ -169,7 +170,7 @@ export function PrintJobProvider({ children }: { children: ReactNode }) {
     if (hydrated && printJob.kioskId) void refreshOffers();
   }, [hydrated, printJob.kioskId, refreshOffers]);
 
-  const setBackendSession = useCallback((sessionId: string, expiresAt: string, sessionToken?: string) => {
+  const setBackendSession = useCallback((sessionId: string, expiresAt: string, sessionToken?: string, printer?: PrinterInfo) => {
     // Set synchronously too, so a call made right after this one is authorised.
     setSessionToken(sessionToken);
     setPrintJob(prev => ({
@@ -177,6 +178,7 @@ export function PrintJobProvider({ children }: { children: ReactNode }) {
       backendSessionId: sessionId,
       sessionToken,
       expiresAt,
+      printer: printer ?? prev.printer,
     }));
   }, []);
 
@@ -247,6 +249,7 @@ export function PrintJobProvider({ children }: { children: ReactNode }) {
       ...prev,
       kioskId,
       offers: prev.kioskId === kioskId ? prev.offers : null,
+      printer: prev.kioskId === kioskId ? prev.printer : undefined,
     }));
   }, []);
 

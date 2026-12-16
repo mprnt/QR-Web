@@ -56,6 +56,8 @@ export interface SessionResponse {
     status: string;
     kioskInfo: {
       kioskId: string;
+      /** The printer's name as the shop labels it. Older backends may not send it. */
+      name?: string;
       location: string;
       capabilities: any;
       status: string;

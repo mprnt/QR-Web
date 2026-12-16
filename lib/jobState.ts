@@ -40,6 +40,11 @@ export interface Offer {
   finish: string;
   colorMode: ColorMode;
   pricePerPage: number;
+  /**
+   * Price of one double-sided sheet (both sides), when the kiosk sets one. Missing or
+   * null means a double-sided sheet is charged the single-sided price per page.
+   */
+  doublePricePerSheet?: number | null;
   /** Whether a printer at the kiosk can print both sides for this offer. */
   doubleSided: boolean;
   /** The most copies one print job may ask for on this offer. */
@@ -110,6 +115,13 @@ export interface PrintJob {
   /** True when settings changed after the job was created, so the job must be updated. */
   jobStale?: boolean;
   expiresAt?: string;
+  /** The printer the customer is at, as the kiosk names it. Shown so they can find it in the shop. */
+  printer?: PrinterInfo;
+}
+
+export interface PrinterInfo {
+  name?: string;
+  location?: string;
 }
 
 export const defaultPrintJob: PrintJob = {
@@ -209,7 +221,11 @@ export function fitSettings(settings: Settings, offers: KioskOffers | null): Set
  */
 export function getPricing(settings: Settings, document: Document, offers: KioskOffers | null): Pricing {
   const offer = findOffer(offers, settings.paperType, settings.colorMode);
-  const pricePerPage = offer?.pricePerPage ?? 0;
+  // Double-sided is priced per sheet, so the unit is a sheet, not a page.
+  const pricePerPage =
+    settings.printSides === 'double'
+      ? offer?.doublePricePerSheet ?? offer?.pricePerPage ?? 0
+      : offer?.pricePerPage ?? 0;
   let totalPages = document.pages;
 
   if (settings.pageRange === 'custom' && settings.customRange) {
@@ -431,4 +447,32 @@ export function msUntil(expiresAt: string | undefined, now: number): number | nu
   const at = Date.parse(expiresAt);
   if (Number.isNaN(at)) return null;
   return Math.max(0, at - now);
+}
+
+/**
+ * The printer's name, as the customer sees it everywhere on screen. The shop
+ * labels the printer with it. Falls back to its ID for an older backend.
+ */
+export function printerLabel(job: Pick<PrintJob, 'kioskId' | 'printer'>): string {
+  return job.printer?.name || `Printer ${job.kioskId}`;
+}
+
+/**
+ * Whether the home screen may keep the saved session for this kiosk. Only a
+ * session for the same kiosk that is still running qualifies. An expired one
+ * is replaced, so a dead timer never reaches the upload screen.
+ */
+export function canReuseSession(job: PrintJob, kioskId: string | null, now: number): boolean {
+  if (!job.backendSessionId || !kioskId || job.kioskId !== kioskId) return false;
+  const left = msUntil(job.expiresAt, now);
+  return left !== null && left > 0;
+}
+
+/**
+ * Whether running out of time sends the customer to the timeout screen. Only
+ * the payment page holds it: a payment state saved from an earlier job must not
+ * keep an expired session on screen.
+ */
+export function mayRedirectOnExpiry(holdRedirect: boolean): boolean {
+  return !holdRedirect;
 }

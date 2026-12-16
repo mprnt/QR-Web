@@ -16,7 +16,7 @@ import {
   simulatePaymentSuccess,
   verifyPayment,
 } from '@/lib/api/client';
-import { chargedAmount, needsJobSync, type PaymentOrder } from '@/lib/jobState';
+import { chargedAmount, needsJobSync, printerLabel, type PaymentOrder } from '@/lib/jobState';
 import { LoadingDots, LoadingScene } from '@/components/LoadingScene';
 import { CashWaiting } from '@/components/CashWaiting';
 
@@ -569,7 +569,7 @@ export default function PaymentPage() {
             className="text-center text-sm text-text-muted animate-on-scroll"
             style={{ animationDelay: '0.15s' }}
           >
-            <p>Kiosk: {printJob.kioskId}</p>
+            <p>Printer: {printerLabel(printJob)}</p>
           </div>
         </div>
       </div>
