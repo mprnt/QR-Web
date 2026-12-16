@@ -15,7 +15,7 @@ import {
   uploadDocument,
 } from '@/lib/api/client';
 import { ErrorCard } from '@/components/ErrorCard';
-import { findOffer, needsJobSync, type JobPricing } from '@/lib/jobState';
+import { findOffer, needsJobSync, printerLabel, type JobPricing } from '@/lib/jobState';
 import { PriceConfirm } from '@/components/review/PriceConfirm';
 
 function toJobPricing(pricing: { pricePerPage: number; totalPages: number; totalAmount: number }): JobPricing {
@@ -65,7 +65,7 @@ export default function ReviewPage() {
     if (!chosen) {
       syncing.current = false;
       setIsSyncing(false);
-      setSyncError('This choice is not available at this kiosk. Please go back and pick another.');
+      setSyncError('This choice is not available at this printer. Please go back and pick another.');
       return;
     }
 
@@ -83,7 +83,7 @@ export default function ReviewPage() {
     try {
       if (!printJob.settings.paperType) throw new Error('Choose a paper on the settings page first.');
       const sessionId = printJob.backendSessionId;
-      if (!sessionId) throw new Error('Your session has ended. Please scan the kiosk QR code again.');
+      if (!sessionId) throw new Error('Your session has ended. Please scan the printer QR code again.');
 
       if (!printJob.printJobId) {
         const job = await createPrintJob(sessionId, settings);
@@ -235,7 +235,7 @@ export default function ReviewPage() {
             <h2 className="text-lg font-bold text-text mb-4">Price Breakdown</h2>
             <div className="space-y-3">
               <div className="flex items-center justify-between py-2">
-                <span className="text-text-muted">Base Price per Page</span>
+                <span className="text-text-muted">{printJob.settings.printSides === 'double' ? 'Base Price per Sheet (two-sided)' : 'Base Price per Page'}</span>
                 <span className="font-semibold text-text">{jobPricing ? formatINR(jobPricing.pricePerPage) : printJob.offers ? formatINR(printJob.pricing.basePrice) : '…'}</span>
               </div>
               <div className="flex items-center justify-between py-2">
@@ -254,6 +254,7 @@ export default function ReviewPage() {
                   total={jobPricing ? jobPricing.totalAmount : null}
                   pricePerPage={jobPricing ? jobPricing.pricePerPage : null}
                   pages={jobPricing ? jobPricing.totalPages : printJob.pricing.totalPages}
+                  unit={printJob.settings.printSides === 'double' ? 'sheet' : 'page'}
                   copies={printJob.settings.copies}
                 />
               </div>
@@ -282,7 +283,7 @@ export default function ReviewPage() {
               <div className="flex-1">
                 <h3 className="font-semibold text-text mb-1">Collection Point</h3>
                 <p className="text-sm text-text-muted">
-                  Your prints will be ready at Kiosk {printJob.kioskId} in approximately 60 seconds after payment.
+                  Your prints will be ready at {printerLabel(printJob)} in approximately 60 seconds after payment.
                 </p>
               </div>
             </div>

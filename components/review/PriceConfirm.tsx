@@ -10,7 +10,7 @@ import { formatINR, pluralize } from '@/lib/format';
  */
 
 const STEPS: { label: string; from: number }[] = [
-  { label: 'Checking this kiosk can print your choices', from: 0 },
+  { label: 'Checking this printer can print your choices', from: 0 },
   { label: 'Counting pages and copies', from: 1400 },
   { label: 'Working out your price', from: 2800 },
   { label: 'Locking the price for your order', from: 4600 },
@@ -93,10 +93,12 @@ interface Props {
   total: number | null;
   pricePerPage: number | null;
   pages: number;
+  /** What one unit of pricePerPage counts: a page, or a two-sided sheet. */
+  unit?: 'page' | 'sheet';
   copies: number;
 }
 
-export function PriceConfirm({ syncing, total, pricePerPage, pages, copies }: Props) {
+export function PriceConfirm({ syncing, total, pricePerPage, pages, unit = 'page', copies }: Props) {
   const elapsed = useElapsed(syncing);
   const amount = useCountUp(total);
   const reduce = usePrefersReducedMotion();
@@ -159,7 +161,7 @@ export function PriceConfirm({ syncing, total, pricePerPage, pages, copies }: Pr
       )}
 
       {!syncing && total === null && (
-        <p className="text-sm text-text-muted">Your total appears here once the kiosk has confirmed it.</p>
+        <p className="text-sm text-text-muted">Your total appears here once the printer has confirmed it.</p>
       )}
 
       {confirmed && (
@@ -167,7 +169,7 @@ export function PriceConfirm({ syncing, total, pricePerPage, pages, copies }: Pr
           <div className="min-w-0">
             <p className="text-xs font-semibold uppercase tracking-wider text-primary">Price confirmed</p>
             <p className="text-sm text-text-muted tabular-nums">
-              {pricePerPage !== null ? `${formatINR(pricePerPage)} × ${pluralize(pages, 'page')}` : pluralize(pages, 'page')}
+              {pricePerPage !== null ? `${formatINR(pricePerPage)} × ${pluralize(pages, unit)}` : pluralize(pages, unit)}
               {copies > 1 ? ` × ${copies} copies` : ''}
             </p>
           </div>

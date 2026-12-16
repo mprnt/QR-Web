@@ -183,6 +183,27 @@ test('estimate uses the offer price for the chosen paper and colour, per side an
   assert.equal(withMin.total, 10);
 });
 
+test('a two-sided sheet is priced at its own sheet price when the kiosk sets one', () => {
+  const document = { ...defaultPrintJob.document, pages: 10 };
+  const offers: KioskOffers = {
+    minCharge: 0,
+    options: [{ ...offer('bw', 5), doubleSided: true, doublePricePerSheet: 8 }],
+  };
+  // Ten pages two-sided is five sheets at 8: 40. Not five sheets at the page price (50).
+  const quote = getPricing({ ...defaultPrintJob.settings, printSides: 'double' }, document, offers);
+  assert.deepEqual(quote, { basePrice: 8, totalPages: 5, total: 40 });
+});
+
+test('a two-sided sheet with no sheet price is charged the page price', () => {
+  const document = { ...defaultPrintJob.document, pages: 10 };
+  const offers: KioskOffers = { minCharge: 0, options: [{ ...offer('bw', 5), doubleSided: true }] };
+  assert.deepEqual(getPricing({ ...defaultPrintJob.settings, printSides: 'double' }, document, offers), {
+    basePrice: 5,
+    totalPages: 5,
+    total: 25,
+  });
+});
+
 test('without offers there is no price, only the page count', () => {
   const document = { ...defaultPrintJob.document, pages: 3 };
   assert.deepEqual(getPricing(defaultPrintJob.settings, document, null), { basePrice: 0, totalPages: 3, total: 0 });

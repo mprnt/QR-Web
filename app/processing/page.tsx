@@ -7,6 +7,7 @@ import { getJobStatus } from '@/lib/api/client';
 import { jobStatusWS } from '@/lib/websocket';
 import { SupportBlock } from '@/components/SupportBlock';
 import { shortFileName } from '@/lib/format';
+import { printerLabel } from '@/lib/jobState';
 import { StatusCard, type Motion, type Tone } from '@/components/StatusCard';
 import {
   isTerminalStatus,
@@ -190,7 +191,7 @@ export default function ProcessingPage() {
   const subtitle = failed
     ? friendlyError
     : completed
-      ? 'Collect them from the tray at the kiosk.'
+      ? `Collect them from ${printerLabel(printJob)}.`
       : delayed
         ? 'This is taking longer than usual. Your job is safe, so keep this page open.'
         : jobStatus === 'queued'
@@ -257,7 +258,7 @@ export default function ProcessingPage() {
         <div className="mt-4 rounded-xl bg-surface-secondary p-4">
           <DetailRow label="Document" value={shortFileName(printJob.document.name, 22)} />
           <DetailRow label="Pages (all copies)" value={String(printJob.jobPricing?.totalPages ?? printJob.pricing.totalPages)} />
-          <DetailRow label="Kiosk" value={printJob.kioskId} />
+          <DetailRow label="Printer" value={printerLabel(printJob)} />
           <DetailRow label="Transaction ID" value={printJob.payment.transactionId ?? '—'} />
         </div>
       </div>

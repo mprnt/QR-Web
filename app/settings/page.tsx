@@ -5,12 +5,19 @@ import { useRouter } from 'next/navigation';
 import { usePrintJob } from '@/context/PrintJobContext';
 import { ProgressBar } from '@/components/ProgressBar';
 import { SessionTimer } from '@/components/SessionTimer';
-import { colorModesFor, countPagesInRange, findOffer, paperChoices } from '@/lib/jobState';
+import { colorModesFor, countPagesInRange, findOffer, paperChoices, type Offer } from '@/lib/jobState';
 import { LoadingScene, Shimmer } from '@/components/LoadingScene';
 import { useEffect } from 'react';
 
 /** The most copies the customer can ask for, whatever the kiosk allows. */
 const COPY_CEILING = 10;
+
+/** "₹5 / page", plus the double-sided sheet price when the kiosk sets one. */
+function priceLabel(offer: Offer): string {
+  const single = `${formatINR(offer.pricePerPage)} / page`;
+  if (!offer.doubleSided || offer.doublePricePerSheet == null) return single;
+  return `${single} · ${formatINR(offer.doublePricePerSheet)} / sheet, two-sided`;
+}
 
 interface SegmentedProps<T extends string> {
   label: string;
@@ -103,7 +110,7 @@ export default function SettingsPage() {
       value: mode,
       label: mode === 'bw' ? 'B&W' : 'Colour',
       available: modes.includes(mode),
-      price: modeOffer ? `${formatINR(modeOffer.pricePerPage)} / page` : offers ? 'Not on this paper' : '…',
+      price: modeOffer ? priceLabel(modeOffer) : offers ? 'Not on this paper' : '…',
       swatch: mode === 'bw' ? 'bg-text' : 'bg-gradient-to-br from-amber-500 via-red-500 to-primary',
     };
   });
@@ -140,15 +147,15 @@ export default function SettingsPage() {
             <LoadingScene
               compact
               variant="scan"
-              title="Checking what this kiosk can print"
+              title="Checking what this printer can print"
               messages={['Looking up the papers loaded…', 'Getting today\'s prices…']}
             />
           )}
 
           {kioskUnavailable && (
             <div role="alert" className="mb-4 rounded-xl border border-warning/30 bg-warning/10 p-4 text-sm text-text">
-              <p className="font-semibold">This kiosk can&apos;t print right now.</p>
-              <p className="mt-1 text-text-muted">Please try another kiosk, or come back later.</p>
+              <p className="font-semibold">This printer can&apos;t print right now.</p>
+              <p className="mt-1 text-text-muted">Please try another printer, or come back later.</p>
             </div>
           )}
 
@@ -302,7 +309,7 @@ export default function SettingsPage() {
               <div className="text-sm text-text-muted">Estimated cost</div>
               <div className="text-sm text-text-muted">
                 {kioskUnavailable
-                  ? 'Not available at this kiosk'
+                  ? 'Not available at this printer'
                   : rangeInvalid
                     ? 'Choose pages to see the cost'
                     : offers && priceKnown
