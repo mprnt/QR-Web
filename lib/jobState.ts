@@ -30,6 +30,15 @@ export interface Settings {
 }
 
 /**
+ * One band of a price: from `minUnits` units onward, each unit costs `pricePerUnit`.
+ * A unit is a page, or a sheet for two-sided work, counted across every copy.
+ */
+export interface PriceTier {
+  minUnits: number;
+  pricePerUnit: number;
+}
+
+/**
  * One thing a kiosk can print: a paper type in one colour mode, priced.
  * GET /public/options lists only these; anything not listed is not offered.
  */
@@ -45,6 +54,10 @@ export interface Offer {
    * null means a double-sided sheet is charged the single-sided price per page.
    */
   doublePricePerSheet?: number | null;
+  /** Bands for one-sided work, cheapest first. Missing means the one price above applies. */
+  tiers?: PriceTier[];
+  /** Bands for two-sided work, per sheet. Null or missing means the single-sided bands apply. */
+  doubleTiers?: PriceTier[] | null;
   /** Whether a printer at the kiosk can print both sides for this offer. */
   doubleSided: boolean;
   /** The most copies one print job may ask for on this offer. */
@@ -215,17 +228,48 @@ export function fitSettings(settings: Settings, offers: KioskOffers | null): Set
 }
 
 /**
- * Mirrors the backend's pricingService.calculatePrice for the chosen offer.
- * Without an offer the page count is still known, but the amounts are 0 and
- * must not be shown.
+ * The bands that price an offer for one side count. Two-sided uses its own bands when the
+ * kiosk has them; otherwise the single-sided bands apply, as the backend does.
+ */
+export function bandsFor(offer: Offer | undefined, printSides: 'single' | 'double'): PriceTier[] {
+  if (!offer) return [];
+  if (printSides === 'double' && offer.doubleTiers && offer.doubleTiers.length > 0) return offer.doubleTiers;
+  if (printSides === 'double' && offer.doublePricePerSheet != null) {
+    return [{ minUnits: 1, pricePerUnit: offer.doublePricePerSheet }];
+  }
+  if (offer.tiers && offer.tiers.length > 0) return offer.tiers;
+  return [{ minUnits: 1, pricePerUnit: offer.pricePerPage }];
+}
+
+/**
+ * The price per unit for a job of `units`: the band the job reaches sets the price of
+ * every unit of it (cliff pricing). Mirrors the backend's tierPriceFor.
+ */
+export function tierPriceFor(tiers: readonly PriceTier[], units: number): number {
+  const sorted = [...tiers].sort((a, b) => a.minUnits - b.minUnits);
+  let price = sorted[0].pricePerUnit;
+  for (const tier of sorted) {
+    if (tier.minUnits <= units) price = tier.pricePerUnit;
+  }
+  return price;
+}
+
+/** The bands as one line for a settings row, such as "₹2 / page · ₹1 / page from 10". */
+export function bandSummary(tiers: readonly PriceTier[], unit: 'page' | 'sheet', format: (n: number) => string): string {
+  const sorted = [...tiers].sort((a, b) => a.minUnits - b.minUnits);
+  return sorted
+    .map((t, i) => (i === 0 ? `${format(t.pricePerUnit)} / ${unit}` : `${format(t.pricePerUnit)} / ${unit} from ${t.minUnits}`))
+    .join(' · ');
+}
+
+/**
+ * Mirrors the backend's pricingService.calculatePrice for the chosen offer. A double-sided
+ * job counts sheets; copies multiply the count, and the band that count reaches prices every
+ * unit. Without an offer the page count is still known, but the amounts are 0 and must not
+ * be shown.
  */
 export function getPricing(settings: Settings, document: Document, offers: KioskOffers | null): Pricing {
   const offer = findOffer(offers, settings.paperType, settings.colorMode);
-  // Double-sided is priced per sheet, so the unit is a sheet, not a page.
-  const pricePerPage =
-    settings.printSides === 'double'
-      ? offer?.doublePricePerSheet ?? offer?.pricePerPage ?? 0
-      : offer?.pricePerPage ?? 0;
   let totalPages = document.pages;
 
   if (settings.pageRange === 'custom' && settings.customRange) {
@@ -237,11 +281,13 @@ export function getPricing(settings: Settings, document: Document, offers: Kiosk
     totalPages = Math.ceil(totalPages / 2);
   }
 
-  const chargedPages = totalPages * settings.copies;
+  const units = totalPages * settings.copies;
+  const bands = bandsFor(offer, settings.printSides);
+  const pricePerUnit = offer && bands.length > 0 ? tierPriceFor(bands, units) : 0;
   return {
-    basePrice: pricePerPage,
-    totalPages: chargedPages,
-    total: offer ? Number(Math.max(chargedPages * pricePerPage, offers?.minCharge ?? 0).toFixed(2)) : 0,
+    basePrice: pricePerUnit,
+    totalPages: units,
+    total: offer ? Number(Math.max(units * pricePerUnit, offers?.minCharge ?? 0).toFixed(2)) : 0,
   };
 }
 
