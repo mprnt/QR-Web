@@ -5,7 +5,7 @@ import { useRouter } from 'next/navigation';
 import { usePrintJob } from '@/context/PrintJobContext';
 import { ProgressBar } from '@/components/ProgressBar';
 import { SessionTimer } from '@/components/SessionTimer';
-import { colorModesFor, countPagesInRange, findOffer, paperChoices, type Offer } from '@/lib/jobState';
+import { bandsFor, bandSummary, colorModesFor, countPagesInRange, findOffer, paperChoices, type Offer } from '@/lib/jobState';
 import { LoadingScene, Shimmer } from '@/components/LoadingScene';
 import { useEffect } from 'react';
 
@@ -14,9 +14,10 @@ const COPY_CEILING = 10;
 
 /** "₹5 / page", plus the double-sided sheet price when the kiosk sets one. */
 function priceLabel(offer: Offer): string {
-  const single = `${formatINR(offer.pricePerPage)} / page`;
-  if (!offer.doubleSided || offer.doublePricePerSheet == null) return single;
-  return `${single} · ${formatINR(offer.doublePricePerSheet)} / sheet, two-sided`;
+  const single = bandSummary(bandsFor(offer, 'single'), 'page', formatINR);
+  const hasDouble = offer.doubleSided && (offer.doubleTiers?.length || offer.doublePricePerSheet != null);
+  if (!hasDouble) return single;
+  return `${single} · ${bandSummary(bandsFor(offer, 'double'), 'sheet', formatINR)}, two-sided`;
 }
 
 interface SegmentedProps<T extends string> {

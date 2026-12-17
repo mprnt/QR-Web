@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  bandSummary,
   applyDocument,
   applySettings,
   chargedAmount,
@@ -261,4 +262,63 @@ test('a saved job from before paper types is migrated, and its offers are droppe
   assert.equal(restored.settings.paperType, 'LETTER_PLAIN');
   assert.equal(restored.offers, null, 'offers are fetched again, never trusted from storage');
   assert.equal('paperSize' in restored.settings, false);
+});
+
+// Cliff bands, the same examples the backend prices in its tests: the band a job reaches
+// prices every unit of it, and units count sheets for two-sided work, across copies.
+test('cliff bands: a job under the threshold pays the first band on every page', () => {
+  const offers: KioskOffers = {
+    minCharge: 0,
+    options: [{ ...offer('bw', 2), tiers: [{ minUnits: 1, pricePerUnit: 2 }, { minUnits: 10, pricePerUnit: 1 }] }],
+  };
+  const quote = getPricing(defaultPrintJob.settings, { ...defaultPrintJob.document, pages: 5 }, offers);
+  assert.deepEqual(quote, { basePrice: 2, totalPages: 5, total: 10 });
+});
+
+test('cliff bands: reaching the threshold pays the lower band on every page', () => {
+  const offers: KioskOffers = {
+    minCharge: 0,
+    options: [{ ...offer('bw', 2), tiers: [{ minUnits: 1, pricePerUnit: 2 }, { minUnits: 10, pricePerUnit: 1 }] }],
+  };
+  const quote = getPricing(defaultPrintJob.settings, { ...defaultPrintJob.document, pages: 10 }, offers);
+  assert.deepEqual(quote, { basePrice: 1, totalPages: 10, total: 10 });
+});
+
+test('cliff bands: copies count, so 5 pages for 2 copies reaches the 10-unit band', () => {
+  const offers: KioskOffers = {
+    minCharge: 0,
+    options: [{ ...offer('bw', 2), tiers: [{ minUnits: 1, pricePerUnit: 2 }, { minUnits: 10, pricePerUnit: 1 }] }],
+  };
+  const quote = getPricing(
+    { ...defaultPrintJob.settings, copies: 2 },
+    { ...defaultPrintJob.document, pages: 5 },
+    offers
+  );
+  assert.deepEqual(quote, { basePrice: 1, totalPages: 10, total: 10 });
+});
+
+test('cliff bands: two-sided counts sheets, and 16 pages is 8 sheets in the 8-sheet band', () => {
+  const offers: KioskOffers = {
+    minCharge: 0,
+    options: [
+      {
+        ...offer('bw', 2),
+        doubleSided: true,
+        tiers: [{ minUnits: 1, pricePerUnit: 2 }],
+        doubleTiers: [{ minUnits: 1, pricePerUnit: 3 }, { minUnits: 8, pricePerUnit: 2 }],
+      },
+    ],
+  };
+  const ten = getPricing({ ...defaultPrintJob.settings, printSides: 'double' }, { ...defaultPrintJob.document, pages: 10 }, offers);
+  assert.deepEqual(ten, { basePrice: 3, totalPages: 5, total: 15 });
+  const sixteen = getPricing({ ...defaultPrintJob.settings, printSides: 'double' }, { ...defaultPrintJob.document, pages: 16 }, offers);
+  assert.deepEqual(sixteen, { basePrice: 2, totalPages: 8, total: 16 });
+});
+
+test('bandSummary reads a settings row: first price per unit, then each band', () => {
+  const format = (n: number) => `₹${n}`;
+  assert.equal(
+    bandSummary([{ minUnits: 1, pricePerUnit: 2 }, { minUnits: 10, pricePerUnit: 1 }], 'page', format),
+    '₹2 / page · ₹1 / page from 10'
+  );
 });
